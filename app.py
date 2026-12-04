@@ -2,16 +2,15 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 st.set_page_config(
-    page_title="Simulasi HD Evolusi Struktur & Sesar Tektonik",
+    page_title="Simulasi HD Tektonik, Kinematika Sesar & Interactive Zoom",
     page_icon="🌋",
     layout="wide"
 )
 
-st.title("Simulasi HD Penampang Tektonik Lempeng, Stratigrafi & Kinematika Sesar")
+st.title("Simulasi HD Tektonik Lempeng, Kinematika Sesar & Interactive Zoom")
 st.markdown(
-    "Visualisasi resolusi tinggi (High-DPI) dengan perlapisan kerak-mantel detail serta "
-    "**animasi kinematika sesar aktif** (*megathrust, imbricate thrusts, outer-rise normal faults, "
-    "rift horst-graben, dan listric fold-thrust belt*)."
+    "Gunakan **Scroll Mouse untuk Zoom In/Out** ke titik kursor dan **Klik-Geser (Drag) untuk Pan** melihat detail "
+    "pergeseran nyata blok sesar naik (*thrust/reverse*), sesar turun (*normal horst-graben*), perlapisan batuan, dan evolusi struktur."
 )
 
 # --- SIDEBAR KONTROL ---
@@ -45,7 +44,7 @@ if "Subduksi" in mode_label:
         step=5
     )
 
-show_fault_kinematics = st.sidebar.checkbox("Tampilkan Animasi Kinematika Sesar", value=True)
+show_fault_kinematics = st.sidebar.checkbox("Tampilkan Animasi Vektor Slip Sesar", value=True)
 show_labels = st.sidebar.checkbox("Tampilkan Label Struktur & Lapisan", value=True)
 show_convection = st.sidebar.checkbox("Tampilkan Arus Konveksi Mantel", value=True)
 show_quakes = st.sidebar.checkbox("Tampilkan Hiposentrum Gempa", value=True)
@@ -74,7 +73,7 @@ html_code = f"""
 <html>
 <head>
 <style>
-  * {{ box-sizing: border-box; }}
+  * {{ box-sizing: border-box; user-select: none; }}
   body {{
     margin: 0;
     padding: 0;
@@ -107,17 +106,21 @@ html_code = f"""
   .canvas-wrap {{
     position: relative;
     background: #020617;
+    cursor: grab;
+  }}
+  .canvas-wrap:active {{
+    cursor: grabbing;
   }}
   canvas {{
     display: block;
     width: 100%;
-    height: 580px;
+    height: 590px;
   }}
   #legend {{
     position: absolute;
     top: 12px;
     left: 14px;
-    background: rgba(15, 23, 42, 0.78);
+    background: rgba(15, 23, 42, 0.80);
     backdrop-filter: blur(8px);
     border: 1px solid rgba(148, 163, 184, 0.2);
     padding: 8px 14px;
@@ -126,8 +129,8 @@ html_code = f"""
     pointer-events: none;
     display: flex;
     flex-wrap: wrap;
-    gap: 5px 13px;
-    max-width: 580px;
+    gap: 5px 12px;
+    max-width: 560px;
   }}
   .leg-row {{
     display: flex;
@@ -135,10 +138,46 @@ html_code = f"""
     gap: 5px;
   }}
   .dot {{ width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }}
+  #zoomControls {{
+    position: absolute;
+    bottom: 14px;
+    left: 14px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: rgba(15, 23, 42, 0.85);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    padding: 6px 10px;
+    border-radius: 20px;
+    font-size: 11.5px;
+  }}
+  #zoomControls button {{
+    background: #1e293b;
+    color: #f8fafc;
+    border: 1px solid #334155;
+    border-radius: 12px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }}
+  #zoomControls button:hover {{
+    border-color: #38bdf8;
+    color: #38bdf8;
+  }}
+  #zoomBadge {{
+    color: #38bdf8;
+    font-weight: 700;
+    min-width: 44px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }}
   #eventSidebar {{
     background: radial-gradient(circle at top right, #0f172a, #020617);
     padding: 14px 16px;
-    height: 580px;
+    height: 590px;
     display: flex;
     flex-direction: column;
     border-left: 1px solid rgba(30, 41, 59, 0.8);
@@ -159,6 +198,7 @@ html_code = f"""
     flex-direction: column;
     gap: 8px;
     padding-right: 4px;
+    user-select: text;
   }}
   .ev-card {{
     background: rgba(15, 23, 42, 0.75);
@@ -203,20 +243,30 @@ html_code = f"""
 </div>
 
 <div class="main-grid">
-  <div class="canvas-wrap">
+  <div class="canvas-wrap" id="canvasWrap">
     <div id="legend">
       <div class="leg-row"><div class="dot" style="background:#0ea5e9;"></div> Laut</div>
       <div class="leg-row"><div class="dot" style="background:#facc15;"></div> Sedimen Berlapis</div>
       <div class="leg-row"><div class="dot" style="background:#f59e0b;"></div> Prisma Akresi</div>
       <div class="leg-row"><div class="dot" style="background:#b45309;"></div> Kerak Benua Atas</div>
       <div class="leg-row"><div class="dot" style="background:#78350f;"></div> Kerak Benua Bawah</div>
-      <div class="leg-row"><div class="dot" style="background:#475569;"></div> Basalt / Sheeted Dikes</div>
+      <div class="leg-row"><div class="dot" style="background:#475569;"></div> Pillow Basalt / Dikes</div>
       <div class="leg-row"><div class="dot" style="background:#334155;"></div> Gabro</div>
       <div class="leg-row"><div class="dot" style="background:#1e293b; border:1px solid #64748b;"></div> Mantel Litosfer</div>
       <div class="leg-row"><div class="dot" style="background:#a855f7;"></div> Metamorfisme</div>
-      <div class="leg-row"><div class="dot" style="background:#ef4444;"></div> Sesar & Gempa</div>
+      <div class="leg-row"><div class="dot" style="background:#ef4444;"></div> Sesar Naik</div>
+      <div class="leg-row"><div class="dot" style="background:#38bdf8;"></div> Sesar Turun</div>
     </div>
+
     <canvas id="c"></canvas>
+
+    <div id="zoomControls">
+      <button onclick="zoomStep(1.25)">+</button>
+      <span id="zoomBadge">100%</span>
+      <button onclick="zoomStep(0.8)">−</button>
+      <button onclick="resetCamera()">Reset View</button>
+      <span style="color:#94a3b8; margin-left:4px;">Scroll: Zoom | Drag: Geser</span>
+    </div>
   </div>
 
   <div id="eventSidebar">
@@ -227,8 +277,10 @@ html_code = f"""
 
 <script>
 const canvas = document.getElementById('c');
+const wrap = document.getElementById('canvasWrap');
 const ctx = canvas.getContext('2d');
 const eventListEl = document.getElementById('eventList');
+const zoomBadge = document.getElementById('zoomBadge');
 
 const MODE = "{mode_map[mode_label]}";
 const SPEED = {speed};
@@ -240,16 +292,81 @@ const SHOW_CONV = {"true" if show_convection else "false"};
 const SHOW_QUAKES = {"true" if show_quakes else "false"};
 
 let W = 800;
-let H = 580;
+let H = 590;
+let dpr = 1;
 
-// High-DPI Retina Scaling agar garis, tekstur, dan teks sangat tajam (HD)
+// State Kamera untuk Interactive Pan & Zoom
+let cam = {{
+  scale: 1.0,
+  offsetX: 0,
+  offsetY: 0,
+  isDragging: false,
+  lastX: 0,
+  lastY: 0
+}};
+
+function updateZoomBadge() {{
+  zoomBadge.textContent = `${{Math.round(cam.scale * 100)}}%`;
+}}
+
+function resetCamera() {{
+  cam.scale = 1.0;
+  cam.offsetX = 0;
+  cam.offsetY = 0;
+  updateZoomBadge();
+}}
+
+function zoomStep(factor) {{
+  const cx = W * 0.5;
+  const cy = H * 0.5;
+  const newScale = Math.min(4.5, Math.max(0.65, cam.scale * factor));
+  const ratio = newScale / cam.scale;
+  cam.offsetX = cx - (cx - cam.offsetX) * ratio;
+  cam.offsetY = cy - (cy - cam.offsetY) * ratio;
+  cam.scale = newScale;
+  updateZoomBadge();
+}}
+
+wrap.addEventListener('wheel', (e) => {{
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const mouseX = e.clientX - rect.left;
+  const mouseY = e.clientY - rect.top;
+  const factor = e.deltaY < 0 ? 1.14 : 0.88;
+  const newScale = Math.min(4.5, Math.max(0.65, cam.scale * factor));
+  const ratio = newScale / cam.scale;
+
+  cam.offsetX = mouseX - (mouseX - cam.offsetX) * ratio;
+  cam.offsetY = mouseY - (mouseY - cam.offsetY) * ratio;
+  cam.scale = newScale;
+  updateZoomBadge();
+}}, {{ passive: false }});
+
+wrap.addEventListener('mousedown', (e) => {{
+  if (e.target.tagName === 'BUTTON') return;
+  cam.isDragging = true;
+  cam.lastX = e.clientX;
+  cam.lastY = e.clientY;
+}});
+
+window.addEventListener('mousemove', (e) => {{
+  if (!cam.isDragging) return;
+  cam.offsetX += e.clientX - cam.lastX;
+  cam.offsetY += e.clientY - cam.lastY;
+  cam.lastX = e.clientX;
+  cam.lastY = e.clientY;
+}});
+
+window.addEventListener('mouseup', () => {{
+  cam.isDragging = false;
+}});
+
 function resize() {{
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   W = canvas.clientWidth;
-  H = 580;
+  H = 590;
   canvas.width = Math.floor(W * dpr);
   canvas.height = Math.floor(H * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 }}
@@ -270,32 +387,32 @@ let triggeredEvents = new Set();
 
 const GEOLOGIC_STAGES = {{
   subduction_oc: [
-    {{ id: "oc1", prog: 0.02, cat: "struct", title: "Flexural Bending & Outer Rise Normal Faults", desc: "Lempeng samudra melengkung sebelum menunjam, mengaktifkan sesar turun ekstensional di outer rise dan membentuk palung." }},
-    {{ id: "oc2", prog: 0.10, cat: "struct", title: "Offscraping & Imbricate Thrust Faulting", desc: "Sedimen pelagis terkeruk dari kerak samudra yang menunjam, menumpuk di sepanjang bidang sesar naik (imbricate thrusts) membentuk prisma akresi." }},
-    {{ id: "oc3", prog: 0.18, cat: "struct", title: "Megathrust Slip & Forearc Turbidite Strata", desc: "Pergeseran aktif pada bidang kontak antar-lempeng (megathrust) memicu gempa besar; cekungan forearc terisi perlapisan sedimen turbidit." }},
-    {{ id: "oc4", prog: 0.26, cat: "meta", title: "Blueschist–Eclogite Facies & Slab Dehydration", desc: "Pada kedalaman >80 km, lapisan basalt-gabro mengalami metamorfisme tekanan tinggi dan melepaskan fluida H₂O ke baji mantel." }},
-    {{ id: "oc5", prog: 0.34, cat: "magma", title: "Flux Melting & Lower-Upper Crustal Magma Chamber", desc: "Pencairan parsial mantel menghasilkan magma yang menerobos batas Conrad (kerak bawah-atas) dan membentuk dapur magma." }},
-    {{ id: "oc6", prog: 0.48, cat: "magma", title: "Stratovolcano Eruption & Geothermal Alteration", desc: "Magma naik ke permukaan membentuk busur gunung api berlapis dan sistem hidrotermal di sekitarnya." }},
-    {{ id: "oc7", prog: 0.65, cat: "struct", title: "Back-arc Normal Faulting & Wadati–Benioff Zone", desc: "Ekstensi kerak belakang busur mengaktifkan sesar turun, sementara hiposentrum gempa dalam terekam sepanjang slab." }}
+    {{ id: "oc1", prog: 0.02, cat: "struct", title: "Flexural Bending & Outer Rise Normal Faults", desc: "Lempeng samudra melengkung sebelum menunjam; blok hanging wall sesar turun amblas membentuk graben kecil di outer rise." }},
+    {{ id: "oc2", prog: 0.10, cat: "struct", title: "Offscraping & Imbricate Thrust Faulting", desc: "Sedimen pelagis terkeruk dan terdorong naik (thrusting) di sepanjang sesar-sesar naik imbricate membentuk prisma akresi." }},
+    {{ id: "oc3", prog: 0.18, cat: "struct", title: "Megathrust Slip & Forearc Turbidite Strata", desc: "Pergeseran aktif pada bidang kontak megathrust memicu gempa; cekungan forearc terisi perlapisan sedimen turbidit." }},
+    {{ id: "oc4", prog: 0.26, cat: "meta", title: "Blueschist–Eclogite Facies & Slab Dehydration", desc: "Pada kedalaman >80 km, kerak samudra mengalami metamorfisme tekanan tinggi dan melepaskan fluida H₂O ke baji mantel." }},
+    {{ id: "oc5", prog: 0.34, cat: "magma", title: "Flux Melting & Conrad Magma Chamber", desc: "Pencairan parsial mantel menghasilkan magma yang menerobos batas Conrad dan membentuk dapur magma." }},
+    {{ id: "oc6", prog: 0.48, cat: "magma", title: "Stratovolcano Eruption & Geothermal System", desc: "Magma naik membentuk gunung api strato berlapis lava-piroklastik dan sistem alterasi hidrotermal." }},
+    {{ id: "oc7", prog: 0.65, cat: "struct", title: "Back-arc Normal Faulting & Wadati–Benioff Zone", desc: "Ekstensi kerak belakang busur menurunkan blok graben; gempa dalam terekam sepanjang slab." }}
   ],
   subduction_oo: [
-    {{ id: "oo1", prog: 0.03, cat: "struct", title: "Intra-Oceanic Trench & Outer Rise Faults", desc: "Lempeng samudra tua menunjam di bawah lempeng samudra muda dengan sesar turun pada zona pelengkungan outer rise." }},
-    {{ id: "oo2", prog: 0.14, cat: "struct", title: "Imbricate Accretionary Wedge & Megathrust", desc: "Sedimen laut dalam terkeruk melalui sesar-sesar naik imbricate di dinding dalam palung." }},
+    {{ id: "oo1", prog: 0.03, cat: "struct", title: "Intra-Oceanic Trench & Outer Rise Normal Faults", desc: "Lempeng samudra tua menunjam di bawah lempeng samudra muda disertai sesar turun pada zona pelengkungan." }},
+    {{ id: "oo2", prog: 0.14, cat: "struct", title: "Imbricate Accretionary Wedge & Megathrust", desc: "Sedimen laut dalam terdorong naik melalui sesar-sesar naik imbricate di dinding dalam palung." }},
     {{ id: "oo3", prog: 0.25, cat: "meta", title: "Slab Dehydration & Mantle Wedge Melting", desc: "Dehidrasi kerak samudra memicu pencairan parsial astenosfer di atas bidang subduksi." }},
-    {{ id: "oo4", prog: 0.36, cat: "magma", title: "Submarine Pillow Basalt & Seamount Growth", desc: "Magma meletus di dasar laut membentuk gunung api bawah laut berlapis lava bantal dan breksi vulkanik." }},
+    {{ id: "oo4", prog: 0.36, cat: "magma", title: "Submarine Pillow Basalt & Seamount Growth", desc: "Magma meletus di dasar laut membentuk gunung api bawah laut berlapis lava bantal." }},
     {{ id: "oo5", prog: 0.55, cat: "magma", title: "Volcanic Island Arc Emergence", desc: "Pertumbuhan gunung api menembus muka air laut membentuk kepulauan busur vulkanik (Island Arc)." }}
   ],
   divergent: [
-    {{ id: "dv1", prog: 0.03, cat: "struct", title: "Rift Valley & Conjugate Normal Faults (Horst-Graben)", desc: "Gaya ekstensional menipiskan litosfer dan membentuk sistem sesar turun bertangga (graben) di lembah rekahan tengah." }},
+    {{ id: "dv1", prog: 0.03, cat: "struct", title: "Rift Valley & Conjugate Normal Faults (Horst-Graben)", desc: "Gaya ekstensional menurunkan blok pusat (graben) di sepanjang sesar turun bertangga dengan offset perlapisan nyata." }},
     {{ id: "dv2", prog: 0.14, cat: "magma", title: "Asthenospheric Upwelling & Axial Magma Chamber", desc: "Astenosfer naik mengisi zona penipisan litosfer dan membentuk kantong magma akibat dekompresi." }},
-    {{ id: "dv3", prog: 0.26, cat: "magma", title: "Ophiolite Stratigraphy: Gabbro, Sheeted Dikes & Basalt", desc: "Terbentuk perlapisan kerak samudra baru secara simetris: lapisan gabro di bawah, sheeted dikes di tengah, dan pillow basalt di atas." }},
+    {{ id: "dv3", prog: 0.26, cat: "magma", title: "Ophiolite Stratigraphy: Gabbro, Sheeted Dikes & Pillow Basalt", desc: "Terbentuk perlapisan kerak samudra baru secara simetris: gabro di bawah, sheeted dikes di tengah, pillow basalt di atas." }},
     {{ id: "dv4", prog: 0.42, cat: "meta", title: "Hydrothermal Vents (Black Smokers)", desc: "Sirkulasi air laut melalui rekahan sesar turun memicu alterasi hidrotermal dan menyemburkan mineral sulfida." }},
     {{ id: "dv5", prog: 0.62, cat: "struct", title: "Thermal Subsidence & Pelagic Stratification", desc: "Kerak samudra mendingin dan tenggelam menjauhi punggungan sambil tertimbun perlapisan sedimen pelagis." }}
   ],
   collision: [
     {{ id: "cl1", prog: 0.03, cat: "struct", title: "Oceanic Closure & Continental Margin Collision", desc: "Cekungan samudra purba menutup dan dua kerak benua berlapis mulai bertumbukan." }},
-    {{ id: "cl2", prog: 0.15, cat: "meta", title: "Suture Zone & Ophiolite Obduction Thrust", desc: "Kepingan kerak samudra terjepit dan terangkat ke atas benua sepanjang sesar sungkup zona sutura." }},
-    {{ id: "cl3", prog: 0.28, cat: "struct", title: "Listric Fold-Thrust Belt & Duplex Structures", desc: "Pemendekan kerak melipat lapisan sedimen dan mengaktifkan rangkaian sesar naik listric yang berakar di bidang décollement." }},
+    {{ id: "cl2", prog: 0.15, cat: "meta", title: "Suture Zone & Ophiolite Obduction Thrust", desc: "Kepingan kerak samudra terdorong naik (obduksi) ke atas benua sepanjang sesar sungkup zona sutura." }},
+    {{ id: "cl3", prog: 0.28, cat: "struct", title: "Listric Thrust Faults & Hanging-Wall Uplift", desc: "Blok hanging wall terdorong naik bertingkat di sepanjang sesar naik listric, memotong dan melipat perlapisan sedimen." }},
     {{ id: "cl4", prog: 0.45, cat: "meta", title: "Barrovian Regional Metamorphism & Lower Crustal Root", desc: "Penebalan kerak bawah memicu metamorfisme regional suhu-tekanan tinggi serta pembentukan akar pegunungan." }},
     {{ id: "cl5", prog: 0.62, cat: "struct", title: "Foreland Basin Flexure & Molasse Strata", desc: "Beban pegunungan melengkungkan kerak di depannya membentuk cekungan foreland yang terisi perlapisan sedimen molase." }}
   ]
@@ -318,11 +435,11 @@ function checkGeologicEvents(progress) {{
   }});
 }}
 
-function organicWave(x, amp = 2.2, freq = 0.025) {{
+function organicWave(x, amp = 2.0, freq = 0.025) {{
   return Math.sin(x * freq) * amp + Math.cos(x * freq * 2.3 + 1.1) * (amp * 0.42);
 }}
 
-// Pola tekstur HD dengan detail kristal, foliasi, dan perlapisan
+// Pola tekstur HD dengan detail kristal, foliasi, pillow basalt, dan perlapisan
 function createStratifiedPattern(baseHex, accentHex, style="grain") {{
   const pCanvas = document.createElement('canvas');
   pCanvas.width = 96;
@@ -341,7 +458,6 @@ function createStratifiedPattern(baseHex, accentHex, style="grain") {{
       pCtx.fill();
     }}
   }} else if (style === "gneiss") {{
-    // Tekstur foliasi kerak benua bawah
     pCtx.strokeStyle = accentHex;
     pCtx.lineWidth = 1.2;
     for (let y = 6; y < 96; y += 10) {{
@@ -353,29 +469,34 @@ function createStratifiedPattern(baseHex, accentHex, style="grain") {{
       }}
       pCtx.stroke();
     }}
-  }} else if (style === "basalt") {{
-    pCtx.fillStyle = accentHex;
-    for (let i = 0; i < 70; i++) {{
-      const rx = (i * 19) % 96;
-      const ry = (i * 37) % 96;
-      pCtx.fillRect(rx, ry, 2, 1.2);
+  }} else if (style === "pillow") {{
+    // Tekstur bantal-bantal lava basaltik
+    pCtx.strokeStyle = accentHex;
+    pCtx.lineWidth = 1.2;
+    for (let row = 0; row < 6; row++) {{
+      for (let col = 0; col < 6; col++) {{
+        const cx = col * 16 + (row % 2) * 8;
+        const cy = row * 16 + 8;
+        pCtx.beginPath();
+        pCtx.ellipse(cx, cy, 7.5, 5.5, 0, 0, Math.PI * 2);
+        pCtx.stroke();
+      }}
     }}
   }} else if (style === "gabbro") {{
     pCtx.strokeStyle = accentHex;
-    pCtx.lineWidth = 1;
-    for (let i = 0; i < 40; i++) {{
+    pCtx.lineWidth = 1.1;
+    for (let i = 0; i < 45; i++) {{
       const rx = (i * 23) % 96;
       const ry = (i * 41) % 96;
       pCtx.beginPath();
-      pCtx.moveTo(rx - 2, ry - 2);
-      pCtx.lineTo(rx + 2, ry + 2);
+      pCtx.moveTo(rx - 2.5, ry - 2);
+      pCtx.lineTo(rx + 2.5, ry + 2);
       pCtx.stroke();
     }}
   }} else if (style === "sediment") {{
-    // Perlapisan sedimen halus
     pCtx.strokeStyle = accentHex;
-    pCtx.lineWidth = 1;
-    for (let y = 3; y < 96; y += 5) {{
+    pCtx.lineWidth = 1.1;
+    for (let y = 3; y < 96; y += 4.5) {{
       pCtx.beginPath();
       pCtx.moveTo(0, y);
       pCtx.lineTo(96, y);
@@ -387,12 +508,12 @@ function createStratifiedPattern(baseHex, accentHex, style="grain") {{
 
 const patUpperCont = createStratifiedPattern('#92400e', 'rgba(254, 243, 199, 0.16)', 'granite');
 const patLowerCont = createStratifiedPattern('#5c280a', 'rgba(253, 186, 116, 0.16)', 'gneiss');
-const patBasalt    = createStratifiedPattern('#334155', 'rgba(15, 23, 42, 0.42)', 'basalt');
-const patGabbro    = createStratifiedPattern('#1e293b', 'rgba(148, 163, 184, 0.16)', 'gabbro');
-const patSediment  = createStratifiedPattern('#eab308', 'rgba(113, 63, 18, 0.35)', 'sediment');
-const patPrism     = createStratifiedPattern('#d97706', 'rgba(69, 26, 3, 0.3)', 'gneiss');
+const patBasalt    = createStratifiedPattern('#334155', 'rgba(148, 163, 184, 0.25)', 'pillow');
+const patGabbro    = createStratifiedPattern('#1e293b', 'rgba(148, 163, 184, 0.18)', 'gabbro');
+const patSediment  = createStratifiedPattern('#eab308', 'rgba(113, 63, 18, 0.42)', 'sediment');
+const patPrism     = createStratifiedPattern('#d97706', 'rgba(69, 26, 3, 0.32)', 'gneiss');
 
-// Menggambar bidang sesar dengan animasi panah slip kinematik bergerak
+// Menggambar bidang sesar + animasi vektor slip Hanging Wall vs Footwall
 function drawAnimatedFault(points, slipDir = 1, color = "#ef4444", width = 1.6) {{
   if (points.length < 2) return;
   ctx.save();
@@ -404,7 +525,6 @@ function drawAnimatedFault(points, slipDir = 1, color = "#ef4444", width = 1.6) 
   ctx.stroke();
 
   if (SHOW_FAULTS) {{
-    // Hitung titik tengah bidang sesar & sudut kemiringannya untuk animasi panah gerak relatif
     const midIdx = Math.floor(points.length * 0.5);
     const p1 = points[Math.max(0, midIdx - 1)];
     const p2 = points[Math.min(points.length - 1, midIdx + 1)];
@@ -412,15 +532,16 @@ function drawAnimatedFault(points, slipDir = 1, color = "#ef4444", width = 1.6) 
     const nx = -Math.sin(ang);
     const ny = Math.cos(ang);
 
-    // Offset berosilasi sepanjang bidang sesar (efek animasi slip)
-    const slide = Math.sin(faultPhase) * 4.5 * slipDir;
-    const cx = p1.x + Math.cos(ang) * slide;
-    const cy = p1.y + Math.sin(ang) * slide;
+    // Gerakan berulang (sawtooth/pulse) searah slip sesar naik atau sesar turun
+    const cycle = (faultPhase % 1.0);
+    const slide = (cycle - 0.5) * 8.0 * slipDir;
+    const cx = (p1.x + p2.x) * 0.5 + Math.cos(ang) * slide;
+    const cy = (p1.y + p2.y) * 0.5 + Math.sin(ang) * slide;
 
-    // Panah Hanging Wall (atas sesar)
-    drawMiniSlipArrow(cx + nx * 5, cy + ny * 5, ang + (slipDir > 0 ? 0 : Math.PI), color);
-    // Panah Footwall (bawah sesar, berlawanan arah)
-    drawMiniSlipArrow(cx - nx * 5, cy - ny * 5, ang + (slipDir > 0 ? Math.PI : 0), "rgba(248, 250, 252, 0.85)");
+    // Panah Hanging Wall
+    drawMiniSlipArrow(cx + nx * 5.5, cy + ny * 5.5, ang + (slipDir > 0 ? 0 : Math.PI), color);
+    // Panah Footwall
+    drawMiniSlipArrow(cx - nx * 5.5, cy - ny * 5.5, ang + (slipDir > 0 ? Math.PI : 0), "rgba(248, 250, 252, 0.9)");
   }}
   ctx.restore();
 }}
@@ -433,14 +554,14 @@ function drawMiniSlipArrow(x, y, angle, color) {{
   ctx.fillStyle = color;
   ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(-7, 0);
-  ctx.lineTo(7, 0);
+  ctx.moveTo(-6, 0);
+  ctx.lineTo(6, 0);
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.moveTo(8, 0);
-  ctx.lineTo(3, -3);
-  ctx.lineTo(3, 3);
+  ctx.moveTo(7.5, 0);
+  ctx.lineTo(2.5, -2.8);
+  ctx.lineTo(2.5, 2.8);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
@@ -533,22 +654,22 @@ function drawLabel(text, targetX, targetY, labelX, labelY, align="center") {{
   if (!SHOW_LABELS) return;
   ctx.save();
   ctx.strokeStyle = "rgba(148, 163, 184, 0.65)";
-  ctx.lineWidth = 1.1;
+  ctx.lineWidth = 1.0 / Math.sqrt(cam.scale);
   ctx.beginPath();
   ctx.moveTo(targetX, targetY);
   ctx.bezierCurveTo(targetX, (targetY + labelY)/2, labelX, (targetY + labelY)/2, labelX, labelY);
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.arc(targetX, targetY, 3, 0, Math.PI * 2);
+  ctx.arc(targetX, targetY, 2.8, 0, Math.PI * 2);
   ctx.fillStyle = "#38bdf8";
   ctx.fill();
 
-  ctx.font = "600 11px 'Segoe UI', sans-serif";
+  ctx.font = "600 10.5px 'Segoe UI', sans-serif";
   const metrics = ctx.measureText(text);
-  const pad = 9;
+  const pad = 8;
   const boxW = metrics.width + pad * 2;
-  const boxH = 20;
+  const boxH = 19;
   let drawX = labelX - boxW / 2;
   if (align === "left") drawX = labelX;
   if (align === "right") drawX = labelX - boxW;
@@ -556,7 +677,7 @@ function drawLabel(text, targetX, targetY, labelX, labelY, align="center") {{
   ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
   ctx.strokeStyle = "rgba(56, 189, 248, 0.38)";
   ctx.beginPath();
-  ctx.roundRect(drawX, labelY - boxH + 5, boxW, boxH, 10);
+  ctx.roundRect(drawX, labelY - boxH + 5, boxW, boxH, 9.5);
   ctx.fill();
   ctx.stroke();
 
@@ -613,18 +734,33 @@ function drawConvection(w, h) {{
   }});
 }}
 
-function getSubductingSlabTopY(x, trenchX, oceanTop, subAngle) {{
+// Hitung offset blok nyata dari sesar turun (graben) di zona outer rise
+function getOuterRiseFaultThrow(x, trenchX, progress) {{
+  const maxThrow = progress * 6.5;
+  let throwY = 0;
+  // Dua graben kecil di outer rise
+  const f1 = trenchX - 110;
+  const f2 = trenchX - 88;
+  const f3 = trenchX - 75;
+  const f4 = trenchX - 55;
+  if (x > f1 && x < f2) throwY += maxThrow;
+  if (x > f3 && x < f4) throwY += maxThrow * 1.2;
+  return throwY;
+}}
+
+function getSubductingSlabTopY(x, trenchX, oceanTop, subAngle, progress = 0) {{
   const bendStart = trenchX - 105;
   const bulgeCenter = trenchX - 125;
   const outerBulge = -4.5 * Math.exp(-Math.pow((x - bulgeCenter) / 30, 2));
   const undul = organicWave(x, 1.4, 0.03);
+  const grabenDrop = getOuterRiseFaultThrow(x, trenchX, progress);
 
   if (x <= bendStart) {{
-    return oceanTop + outerBulge + undul;
+    return oceanTop + outerBulge + undul + grabenDrop;
   }} else if (x <= trenchX) {{
     const t = (x - bendStart) / 105;
     const flexDip = 14 * (t * t * (3 - 2 * t));
-    return oceanTop + outerBulge + flexDip + undul * (1 - t);
+    return oceanTop + outerBulge + flexDip + undul * (1 - t) + grabenDrop;
   }} else {{
     const dx = x - trenchX;
     const curveDrop = 0.00065 * dx * dx;
@@ -643,13 +779,15 @@ function render() {{
       timeMyr += SPEED * 0.0035;
     }}
     convPhase += SPEED * 0.25;
-    faultPhase += SPEED * 0.025;
+    faultPhase += SPEED * 0.008;
     wavePhase += 0.04;
   }}
 
   const progress = Math.min(1.0, disp / maxDisp);
   checkGeologicEvents(progress);
 
+  // Reset transformasi ke identitas untuk clear & background penuh
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
   const gradSky = ctx.createLinearGradient(0, 0, 0, h * 0.52);
@@ -658,19 +796,24 @@ function render() {{
   ctx.fillStyle = gradSky;
   ctx.fillRect(0, 0, w, h);
 
-  // Astenosfer dengan gradasi suhu berlapis
+  // Terapkan Kamera Interactive Zoom & Pan
+  ctx.save();
+  ctx.translate(cam.offsetX, cam.offsetY);
+  ctx.scale(cam.scale, cam.scale);
+
+  // Astenosfer (diperlebar agar tetap penuh saat di-pan)
   const astTop = h * 0.58;
-  const gradMantle = ctx.createLinearGradient(0, astTop - 15, 0, h);
+  const gradMantle = ctx.createLinearGradient(0, astTop - 15, 0, h * 1.4);
   gradMantle.addColorStop(0, "#f97316");
   gradMantle.addColorStop(0.35, "#c2410c");
   gradMantle.addColorStop(1, "#7c2d12");
   ctx.fillStyle = gradMantle;
   ctx.beginPath();
-  ctx.moveTo(0, h);
-  for (let x = 0; x <= w; x += 12) {{
+  ctx.moveTo(-w * 0.5, h * 1.5);
+  for (let x = -w * 0.5; x <= w * 1.5; x += 12) {{
     ctx.lineTo(x, astTop + organicWave(x, 3.5, 0.02));
   }}
-  ctx.lineTo(w, h);
+  ctx.lineTo(w * 1.5, h * 1.5);
   ctx.closePath();
   ctx.fill();
 
@@ -685,24 +828,24 @@ function render() {{
   if (MODE === "subduction_oc") {{
     const trenchX = midX - 25;
     const oceanTop = h * 0.42;
-    const basaltThick = 8;
-    const gabbroThick = 11;
+    const basaltThick = 8.5;
+    const gabbroThick = 11.5;
     const crustThick = basaltThick + gabbroThick;
     const lithoThick = 24;
     const subLen = disp * 1.48;
     const endX = trenchX + subLen * Math.cos(SUB_ANGLE);
 
-    drawOceanWater(0, midX + 55, seaLevel, astTop + 10);
+    drawOceanWater(-w * 0.4, midX + 55, seaLevel, astTop + 10);
 
     const topPts = [];
     const basaltBotPts = [];
     const crustBotPts = [];
     const lithoBotPts = [];
 
-    for (let x = 0; x <= endX; x += 6) {{
-      const y = getSubductingSlabTopY(x, trenchX, oceanTop, SUB_ANGLE);
-      const yNext = getSubductingSlabTopY(x + 4, trenchX, oceanTop, SUB_ANGLE);
-      const localAng = Math.atan2(yNext - y, 4);
+    for (let x = -w * 0.4; x <= endX; x += 4) {{
+      const y = getSubductingSlabTopY(x, trenchX, oceanTop, SUB_ANGLE, progress);
+      const yNext = getSubductingSlabTopY(x + 3, trenchX, oceanTop, SUB_ANGLE, 0);
+      const localAng = Math.atan2(yNext - y, 3);
       const pX = -Math.sin(localAng);
       const pY = Math.cos(localAng);
 
@@ -727,7 +870,7 @@ function render() {{
       ctx.closePath();
       ctx.fill();
 
-      // Lapisan 3: Kerak Samudra Bawah (Gabro)
+      // Lapisan 3: Gabro
       ctx.fillStyle = patGabbro;
       ctx.beginPath();
       traceSmoothCurve(basaltBotPts);
@@ -735,7 +878,7 @@ function render() {{
       ctx.closePath();
       ctx.fill();
 
-      // Lapisan 2: Kerak Samudra Atas (Pillow Basalt & Sheeted Dikes)
+      // Lapisan 2: Pillow Basalt
       ctx.fillStyle = patBasalt;
       ctx.strokeStyle = "#64748b";
       ctx.lineWidth = 1.1;
@@ -760,10 +903,10 @@ function render() {{
         }}
       }}
 
-      // Lapisan 1: Sedimen Pelagis Berlapis di atas Kerak Samudra
+      // Lapisan 1: Sedimen Pelagis Berlapis (ikut turun membentuk graben outer rise)
       const sedTopPts = [];
       const sedBotPts = topPts.filter(p => p.x <= trenchX + 4);
-      sedBotPts.forEach(p => sedTopPts.push({{ x: p.x, y: p.y - 5.5 }}));
+      sedBotPts.forEach(p => sedTopPts.push({{ x: p.x, y: p.y - 6 }}));
       if (sedBotPts.length > 2) {{
         ctx.fillStyle = patSediment;
         ctx.beginPath();
@@ -773,40 +916,49 @@ function render() {{
         ctx.fill();
       }}
 
-      // Animasi Sesar Turun di Outer Rise (Normal Faults)
-      for (let fx = trenchX - 115; fx <= trenchX - 65; fx += 24) {{
-        const fy = getSubductingSlabTopY(fx, trenchX, oceanTop, SUB_ANGLE);
+      // Animasi Sesar Turun (Normal Faults) di Graben Outer Rise
+      const fPairs = [
+        [trenchX - 110, 1],
+        [trenchX - 88, -1],
+        [trenchX - 75, 1],
+        [trenchX - 55, -1]
+      ];
+      fPairs.forEach(([fx, dir]) => {{
+        const fy = getSubductingSlabTopY(fx - dir * 3, trenchX, oceanTop, SUB_ANGLE, 0);
         drawAnimatedFault(
-          [{{ x: fx - 2, y: fy - 5 }}, {{ x: fx + 4, y: fy + 9 }}, {{ x: fx + 9, y: fy + 20 }}],
-          1,
+          [{{ x: fx - dir * 2, y: fy - 7 }}, {{ x: fx + dir * 4, y: fy + 16 }}],
+          dir,
           "#38bdf8",
-          1.3
+          1.4
         );
-      }}
+      }});
 
-      // Animasi Bidang Sesar Megathrust (Kontak Subduksi Utama)
+      // Animasi Bidang Sesar Megathrust
       const megaPts = topPts.filter(p => p.x >= trenchX && p.x <= trenchX + 85);
       if (megaPts.length > 2) {{
         drawAnimatedFault(megaPts, 1, "#ef4444", 2.2);
       }}
     }}
 
-    // --- Lempeng Benua Berlapis (Upper Crust Granitik, Lower Crust Granulitik, Mantel Litosfer) ---
+    // --- Lempeng Benua Berlapis ---
     const contTop = h * 0.33;
     const contBot = h * 0.58;
     const volcX = midX + 125;
     const volcHeight = Math.max(0, (progress - 0.22) * 64);
     const forearcX = midX + 35;
+    const baX = volcX + 95;
 
     const contSurface = [];
-    const conradPts = []; // Batas Kerak Atas - Kerak Bawah (Conrad Discontinuity)
-    const contMoho = [];  // Batas Kerak - Mantel (Moho Discontinuity)
-    const contLab = [];   // Batas Litosfer - Astenosfer (LAB)
+    const conradPts = [];
+    const contMoho = [];
+    const contLab = [];
 
-    for (let x = trenchX + 14; x <= w; x += 6) {{
+    for (let x = trenchX + 14; x <= w * 1.4; x += 5) {{
       const forearcDip = 15 * Math.exp(-Math.pow((x - forearcX) / 28, 2));
       const volcPeak = volcHeight * Math.exp(-Math.pow((x - volcX) / 24, 2));
-      const backarcDip = 9 * Math.exp(-Math.pow((x - (volcX + 95)) / 36, 2));
+      // Graben nyata pada Back-arc Basin akibat sesar turun
+      const baGraben = (x > baX - 18 && x < baX + 18) ? (progress * 8.5) : 0;
+      const backarcDip = 7 * Math.exp(-Math.pow((x - baX) / 36, 2)) + baGraben;
       const trenchWall = 26 * Math.exp(-Math.max(0, x - (trenchX + 14)) / 14);
       const undul = organicWave(x, 2.0, 0.025);
 
@@ -823,7 +975,7 @@ function render() {{
       contLab.push({{ x, y: mohoY + 22 * tapLeft + organicWave(x, 2.5, 0.02) }});
     }}
 
-    // Lapisan 4 Benua: Mantel Litosfer
+    // Mantel Litosfer Benua
     ctx.fillStyle = "#0f172a";
     ctx.beginPath();
     traceSmoothCurve(contMoho);
@@ -831,7 +983,7 @@ function render() {{
     ctx.closePath();
     ctx.fill();
 
-    // Lapisan 3 Benua: Kerak Bawah (Lower Crust / Granulite-Gneiss)
+    // Kerak Bawah (Lower Crust)
     ctx.fillStyle = patLowerCont;
     ctx.beginPath();
     traceSmoothCurve(conradPts);
@@ -839,7 +991,7 @@ function render() {{
     ctx.closePath();
     ctx.fill();
 
-    // Lapisan 2 Benua: Kerak Atas (Upper Crust / Granitic)
+    // Kerak Atas (Upper Crust)
     ctx.fillStyle = patUpperCont;
     ctx.strokeStyle = "#d97706";
     ctx.lineWidth = 1.3;
@@ -850,10 +1002,9 @@ function render() {{
     ctx.fill();
     ctx.stroke();
 
-    // Lapisan 1 Benua: Perlapisan Sedimen Forearc & Back-arc Basin
+    // Perlapisan Sedimen Forearc & Back-arc Graben
     if (progress > 0.12) {{
       ctx.fillStyle = patSediment;
-      // Forearc Strata (3 lapisan progresif)
       for (let layer = 0; layer < 3; layer++) {{
         const lFrac = (layer + 1) / 3;
         if (progress >= lFrac * 0.15) {{
@@ -865,63 +1016,65 @@ function render() {{
         }}
       }}
 
-      // Back-arc Basin Strata + Sesar Turun Ekstensional Back-arc
-      const baX = volcX + 95;
+      // Sedimen di dalam Back-arc Graben
       ctx.beginPath();
-      ctx.moveTo(baX - 30, contTop + 3);
-      ctx.quadraticCurveTo(baX, contTop + 15, baX + 30, contTop + 3);
-      ctx.quadraticCurveTo(baX, contTop + 4 - progress * 3, baX - 30, contTop + 3);
+      ctx.rect(baX - 16, contTop + 6, 32, progress * 7);
       ctx.fill();
 
-      drawAnimatedFault([{{ x: baX - 22, y: contTop }}, {{ x: baX - 14, y: contTop + 16 }}], 1, "#38bdf8", 1.3);
-      drawAnimatedFault([{{ x: baX + 22, y: contTop }}, {{ x: baX + 14, y: contTop + 16 }}], -1, "#38bdf8", 1.3);
+      // Animasi Sesar Turun Back-arc Graben
+      drawAnimatedFault([{{ x: baX - 20, y: contTop - 2 }}, {{ x: baX - 15, y: contTop + 22 }}], 1, "#38bdf8", 1.5);
+      drawAnimatedFault([{{ x: baX + 20, y: contTop - 2 }}, {{ x: baX + 15, y: contTop + 22 }}], -1, "#38bdf8", 1.5);
     }}
 
-    // --- ACCRETIONARY PRISM & ANIMASI IMBRICATE THRUST FAULTS ---
+    // --- ACCRETIONARY PRISM DENGAN BLOK SESAR NAIK BERTINGKAT (IMBRICATE THRUST STACKS) ---
     if (progress > 0.06) {{
-      const trenchY = getSubductingSlabTopY(trenchX, trenchX, oceanTop, SUB_ANGLE);
-      const prismW = 20 + progress * 48;
-      const prismH = 12 + progress * 32;
-      const prismApexX = trenchX + prismW * 0.58;
-      const prismApexY = trenchY - prismH;
+      const trenchY = getSubductingSlabTopY(trenchX, trenchX, oceanTop, SUB_ANGLE, 0);
+      const prismW = 22 + progress * 52;
+      const prismH = 14 + progress * 36;
+      const numSlices = 4;
 
-      ctx.fillStyle = patPrism;
-      ctx.strokeStyle = "#fde047";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(trenchX - 4, trenchY);
-      ctx.quadraticCurveTo(trenchX + prismW * 0.3, trenchY - prismH * 0.9, prismApexX, prismApexY);
-      ctx.quadraticCurveTo(trenchX + prismW * 0.85, prismApexY + 6, trenchX + prismW, trenchY - 4);
-      ctx.quadraticCurveTo(trenchX + prismW * 0.5, trenchY + 12, trenchX - 4, trenchY);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      // Gambar tiap irisan blok thrust secara bertingkat dari belakang ke depan (hanging wall naik di atas footwall)
+      for (let i = numSlices; i >= 1; i--) {{
+        const sliceFrac = i / numSlices;
+        const sliceGrowth = Math.max(0, Math.min(1, (progress * 1.35) - (i - 1) * 0.16));
+        if (sliceGrowth <= 0) continue;
 
-      // Animasi Sesar Naik Imbricate (Imbricate Thrust Faults)
-      const numSlices = Math.floor(2 + progress * 4);
-      for (let i = 1; i <= numSlices; i++) {{
-        const frac = i / (numSlices + 1);
-        const sx = trenchX + frac * (prismW * 0.72);
-        const sy = trenchY + 3;
-        const tx = sx + 9 * frac;
-        const ty = trenchY - prismH * 0.78 * Math.sin(frac * Math.PI * 0.85);
+        const baseLeftX = trenchX + (i - 1) * (prismW * 0.18);
+        const baseRightX = baseLeftX + prismW * 0.36;
+        const thrustUp = sliceGrowth * (10 + i * 6.5);
+        const peakX = baseRightX - 4;
+        const peakY = trenchY - thrustUp;
+
+        ctx.fillStyle = i % 2 === 0 ? patPrism : patSediment;
+        ctx.strokeStyle = "#fde047";
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.moveTo(baseLeftX, trenchY + 2);
+        ctx.quadraticCurveTo((baseLeftX + peakX) * 0.5, peakY - 2, peakX, peakY);
+        ctx.lineTo(baseRightX + 6, trenchY + 8);
+        ctx.lineTo(baseLeftX + 4, trenchY + 10);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Bidang Sesar Naik Imbricate dengan Animasi Panah Thrusting
         drawAnimatedFault(
-          [{{ x: sx, y: sy }}, {{ x: sx + 5, y: (sy + ty) / 2 }}, {{ x: tx, y: ty }}],
+          [{{ x: baseLeftX, y: trenchY + 2 }}, {{ x: (baseLeftX + peakX) * 0.5, y: (trenchY + peakY) * 0.5 }}, {{ x: peakX, y: peakY }}],
           -1,
           "#ef4444",
-          1.4
+          1.5
         );
       }}
 
-      drawLabel("Outer Rise Normal Faults", trenchX - 95, oceanTop - 4, trenchX - 115, h * 0.24, "right");
+      drawLabel("Outer Rise Graben (Normal Faults)", trenchX - 88, oceanTop + 2, trenchX - 115, h * 0.24, "right");
       drawLabel("Megathrust & Trench", trenchX + 10, trenchY + 6, trenchX - 30, h * 0.18, "right");
-      drawLabel("Accretionary Prism (Imbricate Thrusts)", prismApexX, prismApexY, prismApexX + 5, h * 0.11, "center");
-      drawLabel("Forearc Stratified Basin", forearcX, contTop + 10, forearcX + 15, h * 0.19, "center");
+      drawLabel("Accretionary Prism (Thrust Stacks)", trenchX + prismW * 0.45, trenchY - prismH * 0.85, trenchX + 15, h * 0.11, "center");
+      drawLabel("Forearc Stratified Basin", forearcX, contTop + 10, forearcX + 20, h * 0.19, "center");
     }}
 
     // --- DEHYDRATION MELTING, MAGMA CHAMBER & VOLCANIC ARC ---
     if (progress > 0.24) {{
-      const slabMeltY = getSubductingSlabTopY(volcX, trenchX, oceanTop, SUB_ANGLE);
+      const slabMeltY = getSubductingSlabTopY(volcX, trenchX, oceanTop, SUB_ANGLE, 0);
       const chamberY = contBot - 16;
 
       if (volcHeight > 15) {{
@@ -955,7 +1108,7 @@ function render() {{
       drawLabel("HP Metamorphism & Dehydration", volcX - 18, slabMeltY + 6, volcX - 35, slabMeltY + 42, "right");
       drawLabel("Magma Chamber (Conrad)", volcX, chamberY, volcX + 75, chamberY + 10, "left");
       drawLabel("Stratovolcano & Geothermal", volcX, contTop - volcHeight, volcX + 55, h * 0.11, "left");
-      drawLabel("Back-arc Graben", volcX + 95, contTop + 6, volcX + 125, h * 0.21, "left");
+      drawLabel("Back-arc Graben (Normal Faults)", baX, contTop + 8, baX + 35, h * 0.21, "left");
     }}
 
     if (subLen > 5 && topPts.length > 2) {{
@@ -973,19 +1126,19 @@ function render() {{
   else if (MODE === "subduction_oo") {{
     const trenchX = midX - 25;
     const oceanTop = h * 0.43;
-    const basaltThick = 8;
-    const gabbroThick = 11;
+    const basaltThick = 8.5;
+    const gabbroThick = 11.5;
     const crustThick = basaltThick + gabbroThick;
     const subLen = disp * 1.48;
     const endX = trenchX + subLen * Math.cos(SUB_ANGLE);
 
-    drawOceanWater(0, w, seaLevel, astTop + 10);
+    drawOceanWater(-w * 0.4, w * 1.4, seaLevel, astTop + 10);
 
     const topPts = [], midPts = [], botPts = [];
-    for (let x = 0; x <= endX; x += 6) {{
-      const y = getSubductingSlabTopY(x, trenchX, oceanTop, SUB_ANGLE);
-      const yNext = getSubductingSlabTopY(x + 4, trenchX, oceanTop, SUB_ANGLE);
-      const localAng = Math.atan2(yNext - y, 4);
+    for (let x = -w * 0.4; x <= endX; x += 5) {{
+      const y = getSubductingSlabTopY(x, trenchX, oceanTop, SUB_ANGLE, progress);
+      const yNext = getSubductingSlabTopY(x + 3, trenchX, oceanTop, SUB_ANGLE, 0);
+      const localAng = Math.atan2(yNext - y, 3);
       const pX = -Math.sin(localAng);
       const pY = Math.cos(localAng);
       const distFromTip = Math.max(0, endX - x);
@@ -997,7 +1150,6 @@ function render() {{
     }}
 
     if (topPts.length > 2) {{
-      // Lapisan Gabro
       ctx.fillStyle = patGabbro;
       ctx.beginPath();
       traceSmoothCurve(midPts);
@@ -1005,7 +1157,6 @@ function render() {{
       ctx.closePath();
       ctx.fill();
 
-      // Lapisan Basalt
       ctx.fillStyle = patBasalt;
       ctx.strokeStyle = "#64748b";
       ctx.beginPath();
@@ -1028,9 +1179,8 @@ function render() {{
         }}
       }}
 
-      // Sedimen Pelagis Berlapis
       const sedBot = topPts.filter(p => p.x <= trenchX + 4);
-      const sedTop = sedBot.map(p => ({{ x: p.x, y: p.y - 5 }}));
+      const sedTop = sedBot.map(p => ({{ x: p.x, y: p.y - 5.5 }}));
       if (sedBot.length > 2) {{
         ctx.fillStyle = patSediment;
         ctx.beginPath();
@@ -1040,16 +1190,14 @@ function render() {{
         ctx.fill();
       }}
 
-      // Animasi Megathrust
       const megaPts = topPts.filter(p => p.x >= trenchX && p.x <= trenchX + 80);
       if (megaPts.length > 2) drawAnimatedFault(megaPts, 1, "#ef4444", 2.1);
     }}
 
-    // Overriding Oceanic Plate Berlapis
     const islX = midX + 108;
     const islH = Math.max(0, (progress - 0.18) * 68);
     const overTopPts = [], overMidPts = [], overBotPts = [];
-    for (let x = trenchX + 14; x <= w; x += 6) {{
+    for (let x = trenchX + 14; x <= w * 1.4; x += 6) {{
       const islPeak = islH * Math.exp(-Math.pow((x - islX) / 22, 2));
       const trenchLip = 12 * Math.exp(-Math.max(0, x - (trenchX + 14)) / 14);
       const undul = organicWave(x, 2.0, 0.025);
@@ -1076,32 +1224,33 @@ function render() {{
     ctx.stroke();
 
     if (progress > 0.05) {{
-      const trenchY = getSubductingSlabTopY(trenchX, trenchX, oceanTop, SUB_ANGLE);
-      const prismW = 18 + progress * 40;
-      const prismH = 10 + progress * 28;
-      ctx.fillStyle = patPrism;
-      ctx.strokeStyle = "#fde047";
-      ctx.beginPath();
-      ctx.moveTo(trenchX - 2, trenchY);
-      ctx.quadraticCurveTo(trenchX + prismW * 0.5, trenchY - prismH, trenchX + prismW, trenchY - 4);
-      ctx.quadraticCurveTo(trenchX + prismW * 0.5, trenchY + 10, trenchX - 2, trenchY);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Imbricate Thrust Faults
-      for (let i = 1; i <= 3; i++) {{
-        const frac = i / 4;
-        const sx = trenchX + frac * (prismW * 0.7);
-        drawAnimatedFault([{{ x: sx, y: trenchY + 2 }}, {{ x: sx + 7, y: trenchY - prismH * 0.65 * frac }}], -1, "#ef4444", 1.3);
+      const trenchY = getSubductingSlabTopY(trenchX, trenchX, oceanTop, SUB_ANGLE, 0);
+      const prismW = 18 + progress * 42;
+      const prismH = 12 + progress * 30;
+      for (let i = 3; i >= 1; i--) {{
+        const sliceGrowth = Math.max(0, Math.min(1, (progress * 1.3) - (i - 1) * 0.2));
+        if (sliceGrowth <= 0) continue;
+        const bx = trenchX + (i - 1) * (prismW * 0.22);
+        const rx = bx + prismW * 0.4;
+        const py = trenchY - sliceGrowth * (8 + i * 6);
+        ctx.fillStyle = i % 2 === 0 ? patPrism : patSediment;
+        ctx.strokeStyle = "#fde047";
+        ctx.beginPath();
+        ctx.moveTo(bx, trenchY + 2);
+        ctx.quadraticCurveTo((bx + rx) * 0.5, py - 2, rx - 3, py);
+        ctx.lineTo(rx + 5, trenchY + 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        drawAnimatedFault([{{ x: bx, y: trenchY + 2 }}, {{ x: rx - 3, y: py }}], -1, "#ef4444", 1.4);
       }}
 
       drawLabel("Oceanic Trench & Megathrust", trenchX, trenchY, trenchX - 55, h * 0.22, "right");
-      drawLabel("Accretionary Wedge", trenchX + prismW * 0.5, trenchY - prismH * 0.8, trenchX + 15, h * 0.13, "center");
+      drawLabel("Accretionary Wedge (Thrusts)", trenchX + prismW * 0.5, trenchY - prismH * 0.8, trenchX + 15, h * 0.13, "center");
     }}
 
     if (progress > 0.24) {{
-      const slabMeltY = getSubductingSlabTopY(islX, trenchX, oceanTop, SUB_ANGLE);
+      const slabMeltY = getSubductingSlabTopY(islX, trenchX, oceanTop, SUB_ANGLE, 0);
       ctx.fillStyle = "#f97316";
       ctx.beginPath();
       ctx.moveTo(islX - 10, slabMeltY);
@@ -1127,10 +1276,10 @@ function render() {{
   }}
 
   // =========================================================================
-  // 3. DIVERGEN (SEAFLOOR SPREADING, OFIOLIT BERLAPIS & RIFT NORMAL FAULTS)
+  // 3. DIVERGEN (SEAFLOOR SPREADING, OFIOLIT BERLAPIS & HORST-GRABEN RIFT)
   // =========================================================================
   else if (MODE === "divergent") {{
-    drawOceanWater(0, w, seaLevel, astTop + 10);
+    drawOceanWater(-w * 0.4, w * 1.4, seaLevel, astTop + 10);
 
     const halfGap = disp * 0.72;
     const leftEdge = midX - halfGap;
@@ -1139,8 +1288,7 @@ function render() {{
     const basaltBot = h * 0.50;
     const crustBot = h * 0.58;
 
-    // Kerak Samudra Lama Berlapis (Pillow Basalt atas + Gabbro bawah)
-    [ [0, leftEdge], [rightEdge, w] ].forEach(([x0, x1]) => {{
+    [ [-w * 0.4, leftEdge], [rightEdge, w * 1.4] ].forEach(([x0, x1]) => {{
       if (x1 - x0 <= 2) return;
       const tPts = [], mPts = [], bPts = [];
       for (let x = x0; x <= x1; x += 6) {{
@@ -1165,32 +1313,37 @@ function render() {{
       ctx.stroke();
     }});
 
-    // Sedimen Pelagis Berlapis menebal menjauhi punggungan
     if (halfGap > 5) {{
       ctx.fillStyle = patSediment;
       ctx.beginPath();
-      ctx.moveTo(0, crustTop - 10);
+      ctx.moveTo(-w * 0.4, crustTop - 11);
       ctx.quadraticCurveTo(leftEdge * 0.5, crustTop - 2, leftEdge, crustTop);
-      ctx.lineTo(0, crustTop + 1);
+      ctx.lineTo(-w * 0.4, crustTop + 1);
       ctx.closePath();
       ctx.fill();
 
       ctx.beginPath();
-      ctx.moveTo(w, crustTop - 10);
+      ctx.moveTo(w * 1.4, crustTop - 11);
       ctx.quadraticCurveTo(rightEdge + (w - rightEdge) * 0.5, crustTop - 2, rightEdge, crustTop);
-      ctx.lineTo(w, crustTop + 1);
+      ctx.lineTo(w * 1.4, crustTop + 1);
       ctx.closePath();
       ctx.fill();
     }}
 
     if (halfGap > 2) {{
-      const ridgeH = Math.min(22, halfGap * 0.20);
+      const ridgeH = Math.min(24, halfGap * 0.22);
       const ridgePts = [], dikeBotPts = [], ridgeBotPts = [];
-      for (let x = leftEdge; x <= rightEdge; x += 4) {{
+      for (let x = leftEdge; x <= rightEdge; x += 3) {{
         const norm = (x - midX) / halfGap;
         const flank = ridgeH * Math.exp(-norm * norm * 3.2);
-        const riftNotch = (ridgeH * 0.32) * Math.exp(-norm * norm * 35);
-        const topY = crustTop - flank + riftNotch + organicWave(x, 1.2, 0.05);
+        // Blok graben turun bertangga di lembah rekahan tengah
+        const absX = Math.abs(x - midX);
+        let grabenStep = 0;
+        if (halfGap > 16) {{
+          if (absX < 10) grabenStep = Math.min(11, halfGap * 0.14);
+          else if (absX < 22) grabenStep = Math.min(5.5, halfGap * 0.07);
+        }}
+        const topY = crustTop - flank + grabenStep + organicWave(x, 1.0, 0.05);
         const domeUp = 16 * Math.exp(-norm * norm * 4.5);
         const botY = crustBot - domeUp + organicWave(x, 2.0, 0.03);
 
@@ -1199,7 +1352,6 @@ function render() {{
         ridgeBotPts.push({{ x, y: botY }});
       }}
 
-      // Lapisan Bawah Baru: Gabro
       ctx.fillStyle = patGabbro;
       ctx.beginPath();
       traceSmoothCurve(dikeBotPts);
@@ -1207,7 +1359,6 @@ function render() {{
       ctx.closePath();
       ctx.fill();
 
-      // Lapisan Tengah Baru: Sheeted Dike Complex
       ctx.fillStyle = patBasalt;
       ctx.beginPath();
       traceSmoothCurve(ridgePts);
@@ -1228,36 +1379,39 @@ function render() {{
       ctx.fillStyle = "#f97316";
       ctx.beginPath();
       ctx.moveTo(midX - 32, crustBot + 10);
-      ctx.bezierCurveTo(midX - 24, crustBot - 18, midX - 6, crustTop - ridgeH + 10, midX, crustTop - ridgeH + 8);
-      ctx.bezierCurveTo(midX + 6, crustTop - ridgeH + 10, midX + 24, crustBot - 18, midX + 32, crustBot + 10);
+      ctx.bezierCurveTo(midX - 24, crustBot - 18, midX - 6, crustTop - ridgeH + 12, midX, crustTop - ridgeH + 10);
+      ctx.bezierCurveTo(midX + 6, crustTop - ridgeH + 12, midX + 24, crustBot - 18, midX + 32, crustBot + 10);
       ctx.closePath();
       ctx.fill();
 
-      // Animasi Conjugate Normal Faults (Horst-Graben di tepi Rift Valley)
-      if (halfGap > 18) {{
-        const fOff = Math.min(28, halfGap * 0.35);
-        drawAnimatedFault(
-          [{{ x: midX - fOff, y: crustTop - ridgeH * 0.4 }}, {{ x: midX - fOff + 8, y: crustTop + 14 }}],
-          1,
-          "#ef4444",
-          1.5
-        );
-        drawAnimatedFault(
-          [{{ x: midX + fOff, y: crustTop - ridgeH * 0.4 }}, {{ x: midX + fOff - 8, y: crustTop + 14 }}],
-          -1,
-          "#ef4444",
-          1.5
-        );
+      // Animasi Sesar Turun Bertangga (Horst & Graben Normal Faults)
+      if (halfGap > 16) {{
+        [-1, 1].forEach(side => {{
+          // Sesar turun luar
+          drawAnimatedFault(
+            [{{ x: midX + side * 23, y: crustTop - ridgeH * 0.75 }}, {{ x: midX + side * 19, y: crustTop + 14 }}],
+            -side,
+            "#38bdf8",
+            1.5
+          );
+          // Sesar turun dalam
+          drawAnimatedFault(
+            [{{ x: midX + side * 11, y: crustTop - ridgeH * 0.5 }}, {{ x: midX + side * 8, y: crustTop + 18 }}],
+            -side,
+            "#38bdf8",
+            1.5
+          );
+        }});
       }}
 
       if (progress > 0.35) {{
-        spawnVentPlume(midX - 10, crustTop - ridgeH + 4);
-        spawnVentPlume(midX + 10, crustTop - ridgeH + 4);
-        drawLabel("Black Smokers (Hydrothermal)", midX + 10, crustTop - ridgeH + 2, midX + 85, h * 0.21, "left");
+        spawnVentPlume(midX - 14, crustTop - ridgeH + 5);
+        spawnVentPlume(midX + 14, crustTop - ridgeH + 5);
+        drawLabel("Black Smokers (Hydrothermal)", midX + 14, crustTop - ridgeH + 3, midX + 85, h * 0.21, "left");
       }}
 
-      spawnQuake(midX, crustTop - ridgeH + 10);
-      drawLabel("Rift Normal Faults (Graben)", midX - 18, crustTop - ridgeH + 6, midX - 20, h * 0.13, "center");
+      spawnQuake(midX, crustTop - ridgeH + 12);
+      drawLabel("Graben Rift (Normal Faults)", midX - 11, crustTop - ridgeH + 8, midX - 20, h * 0.13, "center");
       drawLabel("Sheeted Dikes & Gabbro", midX - halfGap * 0.45, crustTop + 18, midX - halfGap * 0.6 - 45, h * 0.24, "right");
       drawLabel("Axial Magma Chamber", midX, crustBot - 4, midX + 85, crustBot + 15, "left");
     }}
@@ -1267,7 +1421,7 @@ function render() {{
   }}
 
   // =========================================================================
-  // 4. KOLISI (BENUA - BENUA, STRATIGRAFI TERLIPAT & LISTRIC THRUST FAULTS)
+  // 4. KOLISI (BENUA - BENUA, STRATIGRAFI TERLIPAT & THRUST OFFSET NYATA)
   // =========================================================================
   else if (MODE === "collision") {{
     const contTop = h * 0.39;
@@ -1275,39 +1429,50 @@ function render() {{
     const uplift = progress * 72;
     const root = progress * 68;
 
+    // Hitung offset blok sesar naik (hanging wall terangkat membentuk tangga pegunungan)
+    function getThrustBlockOffset(dMid, prog) {{
+      let offset = 0;
+      if (dMid < 75) offset += prog * 7.5;
+      if (dMid < 50) offset += prog * 9.5;
+      if (dMid < 25) offset += prog * 11.0;
+      return offset;
+    }}
+
     const leftSedPts = [], leftTopPts = [], leftMidPts = [], leftBotPts = [];
-    for (let x = 0; x <= midX; x += 6) {{
+    for (let x = -w * 0.4; x <= midX; x += 4) {{
       const dMid = midX - x;
       const foreland = 7 * Math.exp(-Math.pow((dMid - 105) / 28, 2));
-      const foldWave = (progress * 4.5) * Math.sin(dMid * 0.16) * Math.exp(-dMid / 95);
-      const mtn = uplift * Math.exp(-Math.pow(dMid / 48, 2)) + foldWave;
+      const foldWave = (progress * 4.2) * Math.sin(dMid * 0.16) * Math.exp(-dMid / 95);
+      const thrustLift = getThrustBlockOffset(dMid, progress);
+      const mtn = uplift * 0.65 * Math.exp(-Math.pow(dMid / 48, 2)) + foldWave + thrustLift;
       const cRoot = root * Math.exp(-Math.pow(dMid / 52, 2));
       const topY = contTop + foreland - mtn + organicWave(x, 2.0, 0.025);
       const botY = contBot + cRoot + organicWave(x, 3.0, 0.02);
 
-      leftSedPts.push({{ x, y: topY - 4.5 }});
+      leftSedPts.push({{ x, y: topY - 5 }});
       leftTopPts.push({{ x, y: topY }});
       leftMidPts.push({{ x, y: (topY + botY) * 0.52 }});
       leftBotPts.push({{ x, y: botY }});
     }}
 
     const rightSedPts = [], rightTopPts = [], rightMidPts = [], rightBotPts = [];
-    for (let x = midX; x <= w; x += 6) {{
+    for (let x = midX; x <= w * 1.4; x += 4) {{
       const dMid = x - midX;
       const foreland = 7 * Math.exp(-Math.pow((dMid - 105) / 28, 2));
-      const foldWave = (progress * 4.5) * Math.sin(dMid * 0.16) * Math.exp(-dMid / 95);
-      const mtn = uplift * Math.exp(-Math.pow(dMid / 48, 2)) + foldWave;
+      const foldWave = (progress * 4.2) * Math.sin(dMid * 0.16) * Math.exp(-dMid / 95);
+      const thrustLift = getThrustBlockOffset(dMid, progress);
+      const mtn = uplift * 0.65 * Math.exp(-Math.pow(dMid / 48, 2)) + foldWave + thrustLift;
       const cRoot = root * Math.exp(-Math.pow(dMid / 52, 2));
       const topY = contTop + foreland - mtn + organicWave(x, 2.0, 0.025);
       const botY = contBot + cRoot + organicWave(x, 3.0, 0.02);
 
-      rightSedPts.push({{ x, y: topY - 4.5 }});
+      rightSedPts.push({{ x, y: topY - 5 }});
       rightTopPts.push({{ x, y: topY }});
       rightMidPts.push({{ x, y: (topY + botY) * 0.52 }});
       rightBotPts.push({{ x, y: botY }});
     }}
 
-    // Lapisan Kerak Benua Kiri (Lower Crust + Upper Crust + Sedimen Terlipat)
+    // Kerak Benua Kiri
     ctx.fillStyle = patLowerCont;
     ctx.beginPath();
     traceSmoothCurve(leftMidPts);
@@ -1332,7 +1497,7 @@ function render() {{
     ctx.closePath();
     ctx.fill();
 
-    // Lapisan Kerak Benua Kanan
+    // Kerak Benua Kanan
     ctx.fillStyle = patLowerCont;
     ctx.beginPath();
     traceSmoothCurve(rightMidPts);
@@ -1367,7 +1532,6 @@ function render() {{
         drawLabel("Regional Metamorphism (HP/HT)", midX - 18, contBot + 12, midX - 85, contBot + 42, "right");
       }}
 
-      // Endapan Molase di Foreland Basin
       ctx.fillStyle = "#fde047";
       ctx.beginPath();
       ctx.ellipse(midX - 105, contTop + 2, 24, 3.5, 0, 0, Math.PI * 2);
@@ -1376,11 +1540,11 @@ function render() {{
       ctx.ellipse(midX + 105, contTop + 2, 24, 3.5, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Animasi Listric Thrust Faults di kedua sayap pegunungan lipatan
+      // Animasi Listric Thrust Faults tepat di batas tiap blok terangkat
       [-1, 1].forEach(side => {{
-        for (let i = 1; i <= 3; i++) {{
-          const bx = midX + side * (i * 25);
-          const by = contTop - uplift * Math.exp(-Math.pow((i * 25) / 48, 2));
+        [25, 50, 75].forEach((dist, idx) => {{
+          const bx = midX + side * dist;
+          const by = contTop - uplift * 0.65 * Math.exp(-Math.pow(dist / 48, 2)) - getThrustBlockOffset(dist - 2, progress);
           const midFaultX = bx - side * 8;
           const midFaultY = (by + contBot) * 0.5;
           const endFaultX = bx - side * 22;
@@ -1389,27 +1553,28 @@ function render() {{
             [{{ x: bx, y: by }}, {{ x: midFaultX, y: midFaultY }}, {{ x: endFaultX, y: endFaultY }}],
             side,
             "#ef4444",
-            1.6
+            1.7
           );
-        }}
+        }});
       }});
 
       // Suture Zone & Ophiolite Obduction
+      const peakMtn = uplift * 0.65 + getThrustBlockOffset(1, progress);
       ctx.fillStyle = "#334155";
       ctx.strokeStyle = "#fde047";
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(midX - 4, contTop - uplift);
+      ctx.moveTo(midX - 4, contTop - peakMtn);
       ctx.quadraticCurveTo(midX + 6, (contTop + contBot)/2, midX - 2, contBot + root);
       ctx.lineTo(midX + 4, contBot + root);
-      ctx.quadraticCurveTo(midX + 12, (contTop + contBot)/2, midX + 4, contTop - uplift);
+      ctx.quadraticCurveTo(midX + 12, (contTop + contBot)/2, midX + 4, contTop - peakMtn);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
       spawnQuake(midX + (Math.random() - 0.5) * 45, contTop + 15);
-      drawLabel("Listric Fold-Thrust Belt", midX - 30, contTop - uplift * 0.65, midX - 95, h * 0.13, "right");
-      drawLabel("Suture & Ophiolite Obduction", midX, contTop - uplift, midX + 70, h * 0.13, "left");
+      drawLabel("Listric Fold-Thrust Belt (Uplift)", midX - 50, contTop - uplift * 0.55, midX - 95, h * 0.13, "right");
+      drawLabel("Suture & Ophiolite Obduction", midX, contTop - peakMtn, midX + 70, h * 0.13, "left");
       drawLabel("Foreland Molasse Strata", midX + 105, contTop + 2, midX + 135, h * 0.25, "left");
       drawLabel("Isostatic Crustal Root", midX, contBot + root * 0.85, midX + 80, contBot + root * 0.85 + 8, "left");
     }}
@@ -1481,14 +1646,7 @@ function render() {{
     if (q.alpha <= 0) quakes.splice(i, 1);
   }}
 
-  // Soft edge vignette kiri-kanan
-  const edgeFade = ctx.createLinearGradient(0, 0, w, 0);
-  edgeFade.addColorStop(0, "rgba(2, 6, 23, 0.92)");
-  edgeFade.addColorStop(0.06, "rgba(2, 6, 23, 0)");
-  edgeFade.addColorStop(0.94, "rgba(2, 6, 23, 0)");
-  edgeFade.addColorStop(1, "rgba(2, 6, 23, 0.92)");
-  ctx.fillStyle = edgeFade;
-  ctx.fillRect(0, 0, w, h);
+  ctx.restore(); // Kembalikan transformasi kamera
 
   // Update HUD
   document.getElementById('timeVal').textContent = timeMyr.toFixed(1);
@@ -1504,4 +1662,4 @@ requestAnimationFrame(render);
 </html>
 """
 
-components.html(html_code, height=635)
+components.html(html_code, height=645)
