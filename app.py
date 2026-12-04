@@ -1,20 +1,19 @@
 import streamlit as st
-import numpy as np
-import matplotlib.pyplot as plt
+import streamlit.components.v1 as components
 
 st.set_page_config(
-    page_title="Simulasi Tektonik Lempeng",
+    page_title="Simulasi Animasi Tektonik Lempeng",
     page_icon="🌋",
     layout="wide"
 )
 
-st.title("Simulasi Penampang Tektonik Lempeng (Divergen & Konvergen)")
-st.markdown("Visualisasi model kinematik dan struktur kerak bumi berdasarkan jenis batas lempeng, kecepatan relatif, dan evolusi waktu geologi.")
+st.title("Simulasi Animasi Penampang Tektonik Lempeng")
+st.markdown("Gunakan kontrol di sebelah kiri untuk memilih jenis batas lempeng, kecepatan pergerakan, serta memutar atau menjeda animasi.")
 
 # --- SIDEBAR KONTROL ---
-st.sidebar.header("Parameter Simulasi")
+st.sidebar.header("Kontrol Simulasi")
 
-mode = st.sidebar.selectbox(
+mode_label = st.sidebar.selectbox(
     "1. Jenis Batas Lempeng",
     [
         "Divergen (Seafloor Spreading)",
@@ -25,247 +24,538 @@ mode = st.sidebar.selectbox(
 )
 
 speed = st.sidebar.slider(
-    "2. Kecepatan Relatif Lempeng (cm/tahun)",
+    "2. Kecepatan Lempeng (cm/tahun)",
     min_value=1.0,
     max_value=15.0,
     value=5.0,
     step=0.5
 )
 
-time_myr = st.sidebar.slider(
-    "3. Evolusi Waktu Geologi (Juta Tahun)",
-    min_value=0.0,
-    max_value=20.0,
-    value=8.0,
-    step=0.5
-)
-
-sub_angle_deg = 35
-if "Subduksi" in mode:
-    sub_angle_deg = st.sidebar.slider(
-        "4. Sudut Penunjaman / Dip Slab (°)",
-        min_value=15,
-        max_value=65,
+sub_angle = 35
+if "Subduksi" in mode_label:
+    sub_angle = st.sidebar.slider(
+        "3. Sudut Penunjaman / Dip (°)",
+        min_value=20,
+        max_value=60,
         value=35,
         step=5
     )
 
-show_convection = st.sidebar.checkbox("Tampilkan Arus Konveksi Astenosfer", value=True)
-show_quakes = st.sidebar.checkbox("Tampilkan Hiposentrum Gempa", value=True)
+show_convection = st.sidebar.checkbox("Tampilkan Arus Konveksi Mantel", value=True)
+show_quakes = st.sidebar.checkbox("Tampilkan Gelombang Gempa", value=True)
 
-# Kalkulasi pergeseran total (1 cm/tahun = 10 km / Juta Tahun)
-displacement_km = min(speed * time_myr, 140.0)
+# Tombol Kontrol Animasi
+if "is_playing" not in st.session_state:
+    st.session_state.is_playing = True
+if "reset_seed" not in st.session_state:
+    st.session_state.reset_seed = 0
 
-# --- RENDER GRAFIK PENAMPANG ---
-fig, ax = plt.subplots(figsize=(12, 6))
-fig.patch.set_facecolor("#0f172a")
-ax.set_facecolor("#020617")
+col_btn1, col_btn2 = st.sidebar.columns(2)
+if col_btn1.button("⏯ Play / Pause", use_container_width=True):
+    st.session_state.is_playing = not st.session_state.is_playing
+if col_btn2.button("🔄 Reset", use_container_width=True):
+    st.session_state.reset_seed += 1
+    st.session_state.is_playing = True
 
-X_MIN, X_MAX = -200, 200
-Y_MIN, Y_MAX = -160, 75
-ax.set_xlim(X_MIN, X_MAX)
-ax.set_ylim(Y_MIN, Y_MAX)
+# Mapping mode ke kode internal JS
+mode_map = {
+    "Divergen (Seafloor Spreading)": "divergent",
+    "Konvergen: Subduksi (Samudra - Benua)": "subduction_oc",
+    "Konvergen: Subduksi (Samudra - Samudra)": "subduction_oo",
+    "Konvergen: Kolisi (Benua - Benua)": "collision"
+}
+js_mode = mode_map[mode_label]
+is_playing_js = "true" if st.session_state.is_playing else "false"
+show_conv_js = "true" if show_convection else "false"
+show_quakes_js = "true" if show_quakes else "false"
 
-# Lapisan Astenosfer / Mantel Atas
-ax.axhspan(Y_MIN, -20, color="#c2410c", alpha=0.85)
-ax.axhspan(Y_MIN, -80, color="#9a3412", alpha=0.65)
-ax.text(-190, -145, "ASTENOSFER / MANTEL ATAS (ρ ≈ 3.3 g/cm³)", color="#fed7aa", fontsize=8.5, fontweight="bold")
+# --- KOMPONEN ANIMASI INTERAKTIF 60 FPS ---
+html_code = f"""
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+  body {{
+    margin: 0;
+    padding: 0;
+    background-color: #020617;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    color: #f8fafc;
+    overflow: hidden;
+  }}
+  #hud {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    padding: 10px 18px;
+    border-radius: 8px 8px 0 0;
+    font-size: 14px;
+  }}
+  .metric strong {{
+    color: #38bdf8;
+    font-variant-numeric: tabular-nums;
+  }}
+  canvas {{
+    display: block;
+    width: 100%;
+    height: 480px;
+    background: #020617;
+    border: 1px solid #1e293b;
+    border-top: none;
+    border-radius: 0 0 8px 8px;
+  }}
+  #legend {{
+    position: absolute;
+    top: 56px;
+    left: 16px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid #334155;
+    padding: 10px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    pointer-events: none;
+  }}
+  .leg-row {{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+  }}
+  .leg-row:last-child {{ margin-bottom: 0; }}
+  .box {{ width: 12px; height: 12px; border-radius: 2px; }}
+</style>
+</head>
+<body>
 
-np.random.seed(42)  # Konsistensi posisi titik gempa per parameter
+<div id="hud">
+  <div class="metric">Mode: <strong>{mode_label}</strong></div>
+  <div class="metric">Waktu Geologi: <strong id="timeVal">0.0</strong> Juta Tahun</div>
+  <div class="metric">Pergeseran: <strong id="dispVal">0.0</strong> km</div>
+  <div class="metric">Gempa Terekam: <strong id="quakeVal">0</strong></div>
+</div>
 
-# 1. DIVERGEN
-if mode == "Divergen (Seafloor Spreading)":
-    ax.axhspan(-25, 8, color="#0284c7", alpha=0.45)
-    ax.text(-190, 2, "Muka Air Laut", color="#7dd3fc", fontsize=8)
+<div id="legend">
+  <div class="leg-row"><div class="box" style="background:#0284c7;"></div> Laut / Samudra</div>
+  <div class="leg-row"><div class="box" style="background:#854d0e;"></div> Kerak Benua (2.7 g/cm³)</div>
+  <div class="leg-row"><div class="box" style="background:#334155;"></div> Kerak Samudra (3.0 g/cm³)</div>
+  <div class="leg-row"><div class="box" style="background:#ea580c;"></div> Astenosfer / Magma</div>
+  <div class="leg-row"><div class="box" style="background:#ef4444; border-radius:50%;"></div> Hiposentrum Gempa</div>
+</div>
 
-    half_gap = displacement_km * 0.55
-    left_edge = -half_gap
-    right_edge = half_gap
+<canvas id="c"></canvas>
 
-    # Kerak Samudra Lama
-    ax.fill_between([X_MIN, left_edge], -22, -5, color="#334155", edgecolor="#64748b", lw=1.2)
-    ax.fill_between([right_edge, X_MAX], -22, -5, color="#334155", edgecolor="#64748b", lw=1.2)
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
 
-    # Pembentukan Kerak Baru & Intrusi Magma di Mid-Ocean Ridge
-    if half_gap > 1:
-        ridge_x = np.linspace(left_edge, right_edge, 150)
-        ridge_top = -5 + 7.5 * np.exp(-(ridge_x / (half_gap * 0.45 + 2)) ** 2)
-        ax.fill_between(ridge_x, -45, ridge_top, color="#f97316")
-        ax.fill_between(ridge_x, ridge_top - 4.5, ridge_top, color="#475569", edgecolor="#94a3b8", lw=0.8)
-        ax.text(0, ridge_top.max() + 3, "Mid-Ocean Ridge", color="#fdba74", fontsize=8.5, ha="center", fontweight="bold")
+const MODE = "{js_mode}";
+const SPEED = {speed};
+const SUB_ANGLE = {sub_angle} * Math.PI / 180;
+const PLAYING = {is_playing_js};
+const SHOW_CONV = {show_conv_js};
+const SHOW_QUAKES = {show_quakes_js};
+const SEED = {st.session_state.reset_seed};
 
-    if show_quakes and half_gap > 2:
-        n_q = int(speed * 1.5)
-        qx = np.random.uniform(-half_gap * 0.35, half_gap * 0.35, n_q)
-        qy = np.random.uniform(-22, -4, n_q)
-        ax.scatter(qx, qy, color="#ef4444", s=45, zorder=6, edgecolors="white", lw=0.6, label="Gempa Dangkal (<30 km)")
+function resize() {{
+  canvas.width = canvas.clientWidth;
+  canvas.height = 480;
+}}
+window.addEventListener('resize', resize);
+resize();
 
-    ax.annotate("", xy=(-150, 22), xytext=(-80, 22), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
-    ax.annotate("", xy=(150, 22), xytext=(80, 22), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
+let disp = 0;          // piksel pergeseran
+let timeMyr = 0;       // juta tahun
+let convPhase = 0;
+let quakes = [];
+let magmaParticles = [];
+let totalQuakes = 0;
 
-    summary_title = "Mekanisme Divergen (Pemekaran Lantai Samudra)"
-    summary_text = (
-        f"Dalam kurun **{time_myr:.1f} juta tahun** dengan kecepatan **{speed:.1f} cm/tahun**, lempeng telah bergeser "
-        f"sejauh **{displacement_km:.1f} km**. Dekompresi pada zona rekahan memicu *partial melting* mantel sehingga "
-        "magma basaltik naik membentuk kerak samudra baru dan aktivitas gempa dangkal."
-    )
+function spawnQuake(x, y) {{
+  if (!SHOW_QUAKES || !PLAYING) return;
+  if (Math.random() < (SPEED / 140)) {{
+    quakes.push({{
+      x: x + (Math.random() - 0.5) * 18,
+      y: y + (Math.random() - 0.5) * 18,
+      r: 2,
+      alpha: 1.0
+    }});
+    totalQuakes++;
+  }}
+}}
 
-# 2. KONVERGEN: SUBDUKSI (SAMUDRA - BENUA)
-elif mode == "Konvergen: Subduksi (Samudra - Benua)":
-    ax.fill_between([X_MIN, 12], -35, 8, color="#0284c7", alpha=0.45)
+function spawnMagma(x, yStart, yEnd) {{
+  if (!PLAYING) return;
+  if (Math.random() < 0.25) {{
+    magmaParticles.push({{
+      x: x + (Math.random() - 0.5) * 10,
+      y: yStart,
+      yEnd: yEnd,
+      vy: -0.8 - Math.random() * 0.7,
+      size: 2.5 + Math.random() * 3
+    }});
+  }}
+}}
 
-    # Kerak Benua (Kanan)
-    cont_x = np.linspace(0, X_MAX, 180)
-    arc_height = (displacement_km / 140.0) * 32.0
-    trench_dip = (displacement_km / 140.0) * 10.0 * np.exp(-((cont_x - 4) / 8.0) ** 2)
-    cont_top = 5 - trench_dip + arc_height * np.exp(-((cont_x - 65) / 22.0) ** 2)
-    ax.fill_between(cont_x, -35, cont_top, color="#854d0e", edgecolor="#ca8a04", lw=1.2)
-    ax.text(120, -18, "KERAK BENUA\n(ρ ≈ 2.7 g/cm³)", color="#fef08a", fontsize=8.5, ha="center", fontweight="bold")
+function drawArrow(x1, y1, x2, y2, color="#38bdf8") {{
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
 
-    # Kerak Samudra (Kiri) + Slab Menunjam
-    sub_rad = np.radians(sub_angle_deg)
-    sub_len = displacement_km * 1.25
-    ax.fill_between([X_MIN, 0], -22, -5, color="#334155", edgecolor="#64748b", lw=1.2)
-    ax.text(-110, -15, "KERAK SAMUDRA\n(ρ ≈ 3.0 g/cm³)", color="#cbd5e1", fontsize=8.5, ha="center", fontweight="bold")
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - 9 * Math.cos(angle - 0.4), y2 - 9 * Math.sin(angle - 0.4));
+  ctx.lineTo(x2 - 9 * Math.cos(angle + 0.4), y2 - 9 * Math.sin(angle + 0.4));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}}
 
-    if sub_len > 1:
-        end_x = sub_len * np.cos(sub_rad)
-        end_y = -5 - sub_len * np.sin(sub_rad)
-        slab_x = np.array([0, end_x, end_x, 0])
-        slab_y = np.array([-5, end_y, end_y - 17, -22])
-        ax.fill(slab_x, slab_y, color="#334155", edgecolor="#64748b", lw=1.2)
+function drawConvection(w, h) {{
+  if (!SHOW_CONV) return;
+  const cy = h * 0.76;
+  const ry = h * 0.16;
+  const rx = w * 0.16;
+  const dir = (MODE === "divergent") ? 1 : -1;
 
-        # Partial melting & Busur Vulkanik saat slab mencapai kedalaman > 60 km
-        if abs(end_y) > 45:
-            melt_x = 65
-            melt_y = -5 - melt_x * np.tan(sub_rad)
-            ax.fill([melt_x - 8, melt_x + 8, melt_x + 2, melt_x - 2],
-                    [melt_y, melt_y, 5 + arc_height, 5 + arc_height],
-                    color="#f97316", alpha=0.9)
-            ax.text(65, 5 + arc_height + 4, "Busur Gunung Api", color="#fdba74", fontsize=8.5, ha="center", fontweight="bold")
+  [-1, 1].forEach(side => {{
+    const cx = w * 0.5 + side * (w * 0.23);
+    const clockwise = (side === 1) ? (dir === 1) : (dir === -1);
 
-        if show_quakes:
-            n_q = int(speed * 2.0)
-            t_rand = np.random.uniform(0.05, 1.0, n_q)
-            qx = t_rand * end_x
-            qy = -8 - t_rand * (sub_len * np.sin(sub_rad))
-            ax.scatter(qx, qy, color="#ef4444", s=45, zorder=6, edgecolors="white", lw=0.6, label="Zona Gempa Benioff")
+    ctx.save();
+    ctx.strokeStyle = "rgba(253, 186, 116, 0.32)";
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([10, 8]);
+    ctx.lineDashOffset = clockwise ? -convPhase : convPhase;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
 
-    ax.annotate("", xy=(-55, 22), xytext=(-125, 22), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
-    ax.annotate("", xy=(55, 22), xytext=(125, 22), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
+    const topDir = clockwise ? 1 : -1;
+    drawArrow(cx - 12 * topDir, cy - ry, cx + 12 * topDir, cy - ry, "rgba(253, 186, 116, 0.7)");
+  }});
+}}
 
-    summary_title = "Mekanisme Konvergen: Subduksi (Samudra - Benua)"
-    summary_text = (
-        f"Kerak samudra yang lebih padat menunjam dengan sudut **{sub_angle_deg}°** di bawah kerak benua sejauh "
-        f"**{displacement_km:.1f} km**. Dehidrasi mineral pada kedalaman tertentu menurunkan titik leleh mantel di atasnya "
-        "dan membentuk busur magmatik kontinental serta zona kegempaan Benioff."
-    )
+function render() {{
+  const w = canvas.width;
+  const h = canvas.height;
+  const maxDisp = w * 0.24;
 
-# 3. KONVERGEN: SUBDUKSI (SAMUDRA - SAMUDRA)
-elif mode == "Konvergen: Subduksi (Samudra - Samudra)":
-    ax.axhspan(-30, 8, color="#0284c7", alpha=0.45)
+  if (PLAYING) {{
+    if (disp < maxDisp) {{
+      disp += SPEED * 0.12;
+      timeMyr += SPEED * 0.0035;
+    }}
+    convPhase += SPEED * 0.25;
+  }}
 
-    # Kerak Samudra Overriding (Kanan)
-    over_x = np.linspace(0, X_MAX, 180)
-    island_height = (displacement_km / 140.0) * 26.0
-    over_top = -5 + island_height * np.exp(-((over_x - 60) / 16.0) ** 2)
-    ax.fill_between(over_x, -22, over_top, color="#334155", edgecolor="#64748b", lw=1.2)
+  ctx.clearRect(0, 0, w, h);
 
-    # Kerak Samudra Subducting (Kiri)
-    sub_rad = np.radians(sub_angle_deg)
-    sub_len = displacement_km * 1.25
-    ax.fill_between([X_MIN, 0], -22, -5, color="#1e293b", edgecolor="#64748b", lw=1.2)
+  // Langit
+  ctx.fillStyle = "#020617";
+  ctx.fillRect(0, 0, w, h);
 
-    if sub_len > 1:
-        end_x = sub_len * np.cos(sub_rad)
-        end_y = -5 - sub_len * np.sin(sub_rad)
-        slab_x = np.array([0, end_x, end_x, 0])
-        slab_y = np.array([-5, end_y, end_y - 17, -22])
-        ax.fill(slab_x, slab_y, color="#1e293b", edgecolor="#64748b", lw=1.2)
+  // Astenosfer / Mantel
+  const mantleTop = h * 0.50;
+  const gradMantle = ctx.createLinearGradient(0, mantleTop, 0, h);
+  gradMantle.addColorStop(0, "#ea580c");
+  gradMantle.addColorStop(0.5, "#c2410c");
+  gradMantle.addColorStop(1, "#7c2d12");
+  ctx.fillStyle = gradMantle;
+  ctx.fillRect(0, mantleTop, w, h - mantleTop);
 
-        if abs(end_y) > 45:
-            melt_x = 60
-            melt_y = -5 - melt_x * np.tan(sub_rad)
-            ax.fill([melt_x - 6, melt_x + 6, melt_x + 1.5, melt_x - 1.5],
-                    [melt_y, melt_y, -5 + island_height, -5 + island_height],
-                    color="#f97316", alpha=0.9)
-            ax.text(60, -5 + island_height + 15, "Busur Kepulauan Vulkanik\n(Island Arc)", color="#fdba74", fontsize=8.5, ha="center", fontweight="bold")
+  drawConvection(w, h);
 
-        if show_quakes:
-            n_q = int(speed * 2.0)
-            t_rand = np.random.uniform(0.05, 1.0, n_q)
-            qx = t_rand * end_x
-            qy = -8 - t_rand * (sub_len * np.sin(sub_rad))
-            ax.scatter(qx, qy, color="#ef4444", s=45, zorder=6, edgecolors="white", lw=0.6, label="Zona Gempa Benioff")
+  const midX = w * 0.5;
+  const seaLevel = h * 0.36;
 
-    ax.annotate("", xy=(-55, 22), xytext=(-125, 22), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
-    ax.annotate("", xy=(55, 22), xytext=(125, 22), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
+  // 1. DIVERGEN
+  if (MODE === "divergent") {{
+    ctx.fillStyle = "rgba(2, 132, 199, 0.45)";
+    ctx.fillRect(0, seaLevel, w, mantleTop - seaLevel + 10);
 
-    summary_title = "Mekanisme Konvergen: Subduksi (Samudra - Samudra)"
-    summary_text = (
-        f"Lempeng samudra yang lebih tua dan dingin menunjam di bawah lempeng samudra yang lebih muda dengan dip **{sub_angle_deg}°**. "
-        "Aktivitas magmatisme bawah laut membangun deretan gunung api yang muncul ke permukaan sebagai **Busur Kepulauan (Island Arc)**."
-    )
+    const leftEdge = midX - disp * 0.65;
+    const rightEdge = midX + disp * 0.65;
+    const crustTop = h * 0.42;
+    const crustBot = h * 0.52;
 
-# 4. KONVERGEN: KOLISI (BENUA - BENUA)
-else:
-    uplift = (displacement_km / 140.0) * 45.0
-    crustal_root = (displacement_km / 140.0) * 45.0
+    // Magma naik mengisi celah
+    if (disp > 2) {{
+      const ridgeH = Math.min(22, disp * 0.2);
+      ctx.fillStyle = "#f97316";
+      ctx.beginPath();
+      ctx.moveTo(leftEdge, crustBot + 15);
+      ctx.lineTo(leftEdge, crustTop);
+      ctx.quadraticCurveTo(midX, crustTop - ridgeH, rightEdge, crustTop);
+      ctx.lineTo(rightEdge, crustBot + 15);
+      ctx.closePath();
+      ctx.fill();
 
-    x_left = np.linspace(X_MIN, 0, 150)
-    top_left = 5 + uplift * np.exp(-(x_left / 38.0) ** 2)
-    bot_left = -35 - crustal_root * np.exp(-(x_left / 38.0) ** 2)
-    ax.fill_between(x_left, bot_left, top_left, color="#854d0e", edgecolor="#ca8a04", lw=1.2)
+      // Kerak baru membeku
+      ctx.fillStyle = "#475569";
+      ctx.beginPath();
+      ctx.moveTo(leftEdge, crustTop);
+      ctx.quadraticCurveTo(midX, crustTop - ridgeH, rightEdge, crustTop);
+      ctx.lineTo(rightEdge, crustTop + 10);
+      ctx.quadraticCurveTo(midX, crustTop - ridgeH + 10, leftEdge, crustTop + 10);
+      ctx.closePath();
+      ctx.fill();
 
-    x_right = np.linspace(0, X_MAX, 150)
-    top_right = 5 + uplift * np.exp(-(x_right / 38.0) ** 2)
-    bot_right = -35 - crustal_root * np.exp(-(x_right / 38.0) ** 2)
-    ax.fill_between(x_right, bot_right, top_right, color="#713f12", edgecolor="#ca8a04", lw=1.2)
+      spawnQuake(midX, crustTop + 5);
+    }}
 
-    # Zona Sutura / Sesar Naik
-    ax.plot([0, 0], [-35 - crustal_root, 5 + uplift], color="#fef08a", ls="--", lw=1.5, label="Zona Sutura")
-    if uplift > 5:
-        ax.text(0, 5 + uplift + 4, "Pegunungan Lipatan (Orogenesa)", color="#fde047", fontsize=8.5, ha="center", fontweight="bold")
+    // Kerak Samudra Kiri & Kanan
+    ctx.fillStyle = "#334155";
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(0, crustTop, leftEdge, crustBot - crustTop);
+    ctx.strokeRect(0, crustTop, leftEdge, crustBot - crustTop);
+    ctx.fillRect(rightEdge, crustTop, w - rightEdge, crustBot - crustTop);
+    ctx.strokeRect(rightEdge, crustTop, w - rightEdge, crustBot - crustTop);
 
-    if show_quakes and displacement_km > 2:
-        n_q = int(speed * 2.0)
-        qx = np.random.uniform(-35, 35, n_q)
-        qy = np.random.uniform(-35 - crustal_root * 0.6, 5 + uplift * 0.4, n_q)
-        ax.scatter(qx, qy, color="#ef4444", s=45, zorder=6, edgecolors="white", lw=0.6, label="Gempa Kerak Dangkal-Menengah")
+    drawArrow(midX - 70, h * 0.25, midX - 150, h * 0.25);
+    drawArrow(midX + 70, h * 0.25, midX + 150, h * 0.25);
+  }}
 
-    ax.annotate("", xy=(-55, 32), xytext=(-125, 32), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
-    ax.annotate("", xy=(55, 32), xytext=(125, 32), arrowprops=dict(arrowstyle="->", color="#38bdf8", lw=2.5))
+  // 2. SUBDUKSI (SAMUDRA - BENUA)
+  else if (MODE === "subduction_oc") {{
+    ctx.fillStyle = "rgba(2, 132, 199, 0.45)";
+    ctx.fillRect(0, seaLevel, midX + 15, mantleTop - seaLevel + 10);
 
-    summary_title = "Mekanisme Konvergen: Kolisi (Benua - Benua)"
-    summary_text = (
-        f"Kedua kerak benua memiliki daya apung tinggi (ρ ≈ 2.7 g/cm³) sehingga menahan penunjaman. "
-        f"Pemendekan kerak sejauh **{displacement_km:.1f} km** menghasilkan penebalan kerak (*crustal root*) dan pengangkatan pegunungan lipatan tinggi."
-    )
+    const oceanTop = h * 0.42;
+    const oceanThick = 24;
+    const subLen = disp * 1.35;
 
-# Arus Konveksi Astenosfer
-if show_convection:
-    theta = np.linspace(0, 2 * np.pi, 100)
-    for cx, direction in [(-95, -1 if "Divergen" in mode else 1), (95, 1 if "Divergen" in mode else -1)]:
-        cy, rx, ry = -85, 55, 32
-        ax.plot(cx + rx * np.cos(theta), cy + ry * np.sin(theta), color="#fed7aa", ls=":", alpha=0.45, lw=1.5)
-        ax.annotate(
-            "",
-            xy=(cx + (15 * direction), cy + ry),
-            xytext=(cx - (15 * direction), cy + ry),
-            arrowprops=dict(arrowstyle="->", color="#fdba74", lw=1.8, alpha=0.8)
-        )
+    // Kerak Samudra Kiri + Slab Menunjam
+    ctx.fillStyle = "#334155";
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, oceanTop);
+    ctx.lineTo(midX, oceanTop);
+    const endX = midX + subLen * Math.cos(SUB_ANGLE);
+    const endY = oceanTop + subLen * Math.sin(SUB_ANGLE);
+    ctx.lineTo(endX, endY);
+    ctx.lineTo(endX - oceanThick * Math.sin(SUB_ANGLE), endY + oceanThick * Math.cos(SUB_ANGLE));
+    ctx.lineTo(midX, oceanTop + oceanThick);
+    ctx.lineTo(0, oceanTop + oceanThick);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-ax.tick_params(colors="#94a3b8", labelsize=9)
-ax.set_xlabel("Jarak Horizontal (km)", color="#cbd5e1", fontsize=10)
-ax.set_ylabel("Kedalaman / Elevasi (km)", color="#cbd5e1", fontsize=10)
-ax.set_title(
-    f"{mode}  |  t = {time_myr:.1f} Ma  |  v = {speed:.1f} cm/thn  |  Δx = {displacement_km:.1f} km",
-    color="#f8fafc", fontsize=11.5, fontweight="bold", pad=12
-)
-ax.grid(True, linestyle="--", alpha=0.15, color="#94a3b8")
+    // Kerak Benua Kanan + Gunung Api
+    const contTop = h * 0.34;
+    const contBot = h * 0.54;
+    const volcHeight = Math.max(0, (disp - 35) * 0.45);
+    const volcX = midX + 95;
 
-st.pyplot(fig)
+    ctx.fillStyle = "#854d0e";
+    ctx.strokeStyle = "#ca8a04";
+    ctx.beginPath();
+    ctx.moveTo(midX, contTop + 12);
+    ctx.lineTo(midX + 25, contTop);
+    ctx.lineTo(volcX - 30, contTop);
+    ctx.lineTo(volcX, contTop - volcHeight);
+    ctx.lineTo(volcX + 30, contTop);
+    ctx.lineTo(w, contTop);
+    ctx.lineTo(w, contBot);
+    ctx.lineTo(midX, contBot);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-# --- RINGKASAN ANALISIS GEOLOGI ---
-st.subheader(summary_title)
-st.info(summary_text)
+    // Kantong Magma & Pipa Vulkanik
+    if (disp > 35) {{
+      const slabMeltY = oceanTop + 95 * Math.tan(SUB_ANGLE);
+      ctx.fillStyle = "#f97316";
+      ctx.beginPath();
+      ctx.moveTo(volcX - 10, slabMeltY);
+      ctx.lineTo(volcX + 10, slabMeltY);
+      ctx.lineTo(volcX + 3, contTop - volcHeight + 2);
+      ctx.lineTo(volcX - 3, contTop - volcHeight + 2);
+      ctx.closePath();
+      ctx.fill();
+      spawnMagma(volcX, slabMeltY, contTop - volcHeight);
+    }}
+
+    if (subLen > 5) {{
+      const t = Math.random();
+      spawnQuake(midX + t * (endX - midX), oceanTop + t * (endY - oceanTop) + 8);
+    }}
+
+    drawArrow(midX - 140, h * 0.22, midX - 65, h * 0.22);
+    drawArrow(midX + 140, h * 0.22, midX + 65, h * 0.22);
+  }}
+
+  // 3. SUBDUKSI (SAMUDRA - SAMUDRA)
+  else if (MODE === "subduction_oo") {{
+    ctx.fillStyle = "rgba(2, 132, 199, 0.45)";
+    ctx.fillRect(0, seaLevel, w, mantleTop - seaLevel + 10);
+
+    const oceanTop = h * 0.43;
+    const thick = 22;
+    const subLen = disp * 1.35;
+
+    // Lempeng Menunjam (Kiri)
+    ctx.fillStyle = "#1e293b";
+    ctx.strokeStyle = "#64748b";
+    ctx.beginPath();
+    ctx.moveTo(0, oceanTop);
+    ctx.lineTo(midX, oceanTop);
+    const endX = midX + subLen * Math.cos(SUB_ANGLE);
+    const endY = oceanTop + subLen * Math.sin(SUB_ANGLE);
+    ctx.lineTo(endX, endY);
+    ctx.lineTo(endX - thick * Math.sin(SUB_ANGLE), endY + thick * Math.cos(SUB_ANGLE));
+    ctx.lineTo(midX, oceanTop + thick);
+    ctx.lineTo(0, oceanTop + thick);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Lempeng Overriding (Kanan) + Busur Kepulauan Vulkanik
+    const islandH = Math.max(0, (disp - 35) * 0.55);
+    const islX = midX + 90;
+    ctx.fillStyle = "#334155";
+    ctx.beginPath();
+    ctx.moveTo(midX, oceanTop + 8);
+    ctx.lineTo(midX + 20, oceanTop);
+    ctx.lineTo(islX - 25, oceanTop);
+    ctx.lineTo(islX, oceanTop - islandH);
+    ctx.lineTo(islX + 25, oceanTop);
+    ctx.lineTo(w, oceanTop);
+    ctx.lineTo(w, oceanTop + thick);
+    ctx.lineTo(midX, oceanTop + thick);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    if (disp > 35) {{
+      const slabMeltY = oceanTop + 90 * Math.tan(SUB_ANGLE);
+      ctx.fillStyle = "#f97316";
+      ctx.beginPath();
+      ctx.moveTo(islX - 8, slabMeltY);
+      ctx.lineTo(islX + 8, slabMeltY);
+      ctx.lineTo(islX + 2, oceanTop - islandH + 2);
+      ctx.lineTo(islX - 2, oceanTop - islandH + 2);
+      ctx.closePath();
+      ctx.fill();
+      spawnMagma(islX, slabMeltY, oceanTop - islandH);
+    }}
+
+    if (subLen > 5) {{
+      const t = Math.random();
+      spawnQuake(midX + t * (endX - midX), oceanTop + t * (endY - oceanTop) + 8);
+    }}
+
+    drawArrow(midX - 140, h * 0.22, midX - 65, h * 0.22);
+    drawArrow(midX + 140, h * 0.22, midX + 65, h * 0.22);
+  }}
+
+  // 4. KOLISI (BENUA - BENUA)
+  else if (MODE === "collision") {{
+    const contTop = h * 0.38;
+    const contBot = h * 0.54;
+    const uplift = disp * 0.45;
+    const root = disp * 0.48;
+
+    // Kerak Benua Kiri
+    ctx.fillStyle = "#854d0e";
+    ctx.strokeStyle = "#ca8a04";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, contTop);
+    ctx.lineTo(midX - 55, contTop);
+    ctx.quadraticCurveTo(midX - 15, contTop - uplift, midX, contTop - uplift * 0.9);
+    ctx.lineTo(midX, contBot + root * 0.9);
+    ctx.quadraticCurveTo(midX - 15, contBot + root, midX - 55, contBot);
+    ctx.lineTo(0, contBot);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Kerak Benua Kanan
+    ctx.fillStyle = "#713f12";
+    ctx.beginPath();
+    ctx.moveTo(w, contTop);
+    ctx.lineTo(midX + 55, contTop);
+    ctx.quadraticCurveTo(midX + 15, contTop - uplift, midX, contTop - uplift * 0.9);
+    ctx.lineTo(midX, contBot + root * 0.9);
+    ctx.quadraticCurveTo(midX + 15, contBot + root, midX + 55, contBot);
+    ctx.lineTo(w, contBot);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Garis Sutura
+    ctx.save();
+    ctx.strokeStyle = "#fef08a";
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(midX, contTop - uplift * 0.9);
+    ctx.lineTo(midX, contBot + root * 0.9);
+    ctx.stroke();
+    ctx.restore();
+
+    if (disp > 3) {{
+      spawnQuake(midX, contTop + 20);
+    }}
+
+    drawArrow(midX - 140, h * 0.20, midX - 65, h * 0.20);
+    drawArrow(midX + 140, h * 0.20, midX + 65, h * 0.20);
+  }}
+
+  // Render Partikel Magma Naik
+  for (let i = magmaParticles.length - 1; i >= 0; i--) {{
+    let p = magmaParticles[i];
+    if (PLAYING) p.y += p.vy;
+    ctx.fillStyle = "#fde047";
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+    if (p.y <= p.yEnd) magmaParticles.splice(i, 1);
+  }}
+
+  // Render Gelombang Gempa (Seismic Ripples)
+  for (let i = quakes.length - 1; i >= 0; i--) {{
+    let q = quakes[i];
+    if (PLAYING) {{
+      q.r += 0.55;
+      q.alpha -= 0.025;
+    }}
+    ctx.save();
+    ctx.strokeStyle = `rgba(239, 68, 68, ${{q.alpha}})`;
+    ctx.fillStyle = `rgba(239, 68, 68, ${{q.alpha * 0.6}})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    if (q.alpha <= 0) quakes.splice(i, 1);
+  }}
+
+  // Update HUD
+  document.getElementById('timeVal').textContent = timeMyr.toFixed(1);
+  document.getElementById('dispVal').textContent = (timeMyr * SPEED * 10).toFixed(1);
+  document.getElementById('quakeVal').textContent = totalQuakes;
+
+  requestAnimationFrame(render);
+}}
+
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
+"""
+
+components.html(html_code, height=540)
