@@ -1,852 +1,323 @@
 import streamlit as st
-import streamlit.components.v1 as components
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import matplotlib.patches as patches
+from PIL import Image
+from scipy.ndimage import uniform_filter, median_filter
 
-st.set_page_config(
-    page_title="Simulasi Evolusi Struktur Tektonik",
-    page_icon="🌋",
-    layout="wide"
-)
+st.set_page_config(page_title="High-Res ML Well Log Digitizer", layout="wide")
+st.title("High-Resolution ML Well Log Digitizer")
+st.caption("2x Sub-Pixel Super-Resolution + K-Means Pixel Classification + Sub-Pixel Centroid Viterbi Tracer.")
 
-st.title("Simulasi Evolusi Struktur Tektonik Lempeng")
-st.markdown("Visualisasi animasi 60 FPS pembentukan **Accretionary Prism, Trench, Forearc Basin, Magma Chamber, Sheeted Dikes, dan Suture Zone**.")
+def numpy_kmeans(features, n_clusters=4, max_iter=25, seed=42):
+    rng = np.random.default_rng(seed)
+    n_samples, n_features = features.shape
 
-# --- SIDEBAR KONTROL ---
-st.sidebar.header("Parameter Geologi")
+    if n_samples > 20000:
+        sample_idx = rng.choice(n_samples, size=20000, replace=False)
+        train_data = features[sample_idx]
+    else:
+        train_data = features
 
-mode_label = st.sidebar.selectbox(
-    "1. Skenario Batas Lempeng",
-    [
-        "Konvergen: Subduksi (Samudra - Benua)",
-        "Konvergen: Subduksi (Samudra - Samudra)",
-        "Divergen (Seafloor Spreading)",
-        "Konvergen: Kolisi (Benua - Benua)"
+    lum = train_data[:, 3]
+    quantiles = np.linspace(0.05, 0.95, n_clusters)
+    centers = np.zeros((n_clusters, n_features), dtype=np.float32)
+    for k, q in enumerate(quantiles):
+        idx = int(np.argmin(np.abs(lum - np.quantile(lum, q))))
+        centers[k] = train_data[idx]
+
+    for _ in range(max_iter):
+        dists = np.linalg.norm(train_data[:, None, :] - centers[None, :, :], axis=2)
+        labels_train = np.argmin(dists, axis=1)
+
+        new_centers = np.copy(centers)
+        for k in range(n_clusters):
+            cluster_pts = train_data[labels_train == k]
+            if len(cluster_pts) > 0:
+                new_centers[k] = cluster_pts.mean(axis=0)
+
+        if np.allclose(centers, new_centers, atol=1e-4):
+            centers = new_centers
+            break
+        centers = new_centers
+
+    full_dists = np.linalg.norm(features[:, None, :] - centers[None, :, :], axis=2)
+    full_labels = np.argmin(full_dists, axis=1)
+    return full_labels, centers, full_dists
+
+def ml_digitize_highres(img_pil, crop_box, continuity_weight, smooth_win, upscale_factor=2):
+    cropped = img_pil.crop(crop_box).convert("RGB")
+    orig_w, orig_h = cropped.size
+
+    # 1. Super-Resolution Bicubic Upsampling agar lekukan tipis & spike terbaca sub-pixel
+    hi_w = orig_w * upscale_factor
+    hi_h = orig_h * upscale_factor
+    cropped_hi = cropped.resize((hi_w, hi_h), resample=Image.Resampling.BICUBIC)
+
+    arr = np.array(cropped_hi, dtype=np.float32) / 255.0
+    h, w, _ = arr.shape
+
+    # 2. Ekstraksi Fitur Multi-Skala
+    gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    local_mean = uniform_filter(gray, size=7 * upscale_factor)
+    local_contrast = gray - local_mean
+
+    v_density = uniform_filter(1.0 - gray, size=(25 * upscale_factor, 1))
+    h_density = uniform_filter(1.0 - gray, size=(1, 25 * upscale_factor))
+
+    features = np.stack([
+        arr[:, :, 0],
+        arr[:, :, 1],
+        arr[:, :, 2],
+        gray,
+        local_contrast,
+        v_density,
+        h_density
+    ], axis=-1).reshape(-1, 7)
+
+    # 3. K-Means Pixel Classification
+    labels, centers, full_dists = numpy_kmeans(features, n_clusters=4)
+
+    curve_scores = -centers[:, 3] - 1.6 * centers[:, 4] - 0.5 * (centers[:, 5] + centers[:, 6])
+    curve_cluster = int(np.argmax(curve_scores))
+
+    dist_to_curve = full_dists[:, curve_cluster]
+    prob_map = np.exp(-dist_to_curve * 4.5).reshape(h, w)
+    ml_mask = (labels.reshape(h, w) == curve_cluster).astype(np.uint8)
+
+    border_px = 3 * upscale_factor
+    if w > border_px * 3:
+        prob_map[:, :border_px] = 0.0
+        prob_map[:, -border_px:] = 0.0
+        ml_mask[:, :border_px] = 0
+        ml_mask[:, -border_px:] = 0
+
+    # 4. Viterbi Dynamic Programming (dengan jendela langkah lebar untuk menangkap spike tajam)
+    cost_matrix = -prob_map
+    dp = np.zeros((h, w), dtype=np.float32)
+    backtrack = np.zeros((h, w), dtype=np.int32)
+    dp[0, :] = cost_matrix[0, :]
+
+    max_step = max(12, int(w * 0.22))
+
+    for y in range(1, h):
+        prev_dp = dp[y - 1, :]
+        for x in range(w):
+            x_start = max(0, x - max_step)
+            x_end = min(w, x + max_step + 1)
+            candidates = np.arange(x_start, x_end)
+
+            trans_penalty = continuity_weight * (np.abs(candidates - x) / float(w)) ** 1.8
+            total_costs = prev_dp[candidates] + trans_penalty
+
+            best_idx = int(np.argmin(total_costs))
+            dp[y, x] = cost_matrix[y, x] + total_costs[best_idx]
+            backtrack[y, x] = candidates[best_idx]
+
+    x_path = np.zeros(h, dtype=int)
+    x_path[-1] = int(np.argmin(dp[-1, :]))
+    for y in range(h - 2, -1, -1):
+        x_path[y] = backtrack[y + 1, x_path[y + 1]]
+
+    # 5. Sub-Pixel Refinement (Center of Mass probabilitas di sekitar jalur Viterbi)
+    x_subpixel = np.zeros(h, dtype=float)
+    radius = 3 * upscale_factor
+    for y in range(h):
+        cx = x_path[y]
+        x0 = max(0, cx - radius)
+        x1 = min(w, cx + radius + 1)
+        weights = prob_map[y, x0:x1] ** 2
+        w_sum = np.sum(weights)
+        if w_sum > 1e-6:
+            xs = np.arange(x0, x1, dtype=float)
+            x_subpixel[y] = np.sum(xs * weights) / w_sum
+        else:
+            x_subpixel[y] = float(cx)
+
+    if smooth_win > 1:
+        k_s = int(smooth_win)
+        if k_s % 2 == 0:
+            k_s += 1
+        x_final = median_filter(x_subpixel, size=k_s)
+    else:
+        x_final = x_subpixel
+
+    return cropped_hi, prob_map, x_final, (h, w)
+
+def build_las_2(depths, values, well_name, curve_name, unit, step):
+    lines = [
+        "~VERSION INFORMATION",
+        " VERS.                  2.0 : CWLS LOG ASCII STANDARD - VERSION 2.0",
+        " WRAP.                   NO : ONE LINE PER DEPTH STEP",
+        "~WELL INFORMATION",
+        f" STRT.M        {depths[0]:10.4f} : START DEPTH",
+        f" STOP.M        {depths[-1]:10.4f} : STOP DEPTH",
+        f" STEP.M        {step:10.4f} : STEP",
+        " NULL.           -999.2500 : NULL VALUE",
+        f" WELL.         {well_name:<12} : WELL NAME",
+        "~CURVE INFORMATION",
+        " DEPT.M                     : DEPTH",
+        f" {curve_name:<10}.{unit:<15} : HIGH-RES ML DIGITIZED CURVE",
+        "~ASCII LOG DATA"
     ]
-)
+    for d, v in zip(depths, values):
+        lines.append(f" {d:10.4f} {v:10.4f}")
+    return "\n".join(lines)
 
-speed = st.sidebar.slider(
-    "2. Kecepatan Konvergensi/Divergensi (cm/thn)",
-    min_value=1.0,
-    max_value=15.0,
-    value=6.0,
-    step=0.5
-)
+with st.sidebar:
+    st.header("1. Upload Gambar Log")
+    uploaded_file = st.file_uploader("Upload gambar well log (PNG/JPG)", type=["png", "jpg", "jpeg"])
 
-sub_angle = 35
-if "Subduksi" in mode_label:
-    sub_angle = st.sidebar.slider(
-        "3. Sudut Subduksi / Dip Slab (°)",
-        min_value=20,
-        max_value=60,
-        value=35,
-        step=5
+    st.header("2. Skala Track & Kedalaman")
+    well_name = st.text_input("Nama Sumur", value="WELL-01")
+    curve_name = st.text_input("Nama Kurva", value="GR")
+    curve_unit = st.text_input("Satuan Kurva", value="API")
+
+    c_s1, c_s2 = st.columns(2)
+    with c_s1:
+        scale_left = st.number_input("Skala Kiri", value=0.0, step=10.0)
+        top_depth = st.number_input("Top Depth (m)", value=1500.0, step=10.0)
+    with c_s2:
+        scale_right = st.number_input("Skala Kanan", value=150.0, step=10.0)
+        base_depth = st.number_input("Base Depth (m)", value=1600.0, step=10.0)
+
+    sample_step = st.number_input(
+        "Resolusi Sampling Output (m)",
+        value=0.05,
+        min_value=0.005,
+        max_value=1.0,
+        step=0.01,
+        format="%.3f",
+        help="Semakin kecil (misal 0.02 - 0.05 m), semakin rapat titik data yang diekspor."
     )
 
-show_labels = st.sidebar.checkbox("Tampilkan Label Struktur Geologi", value=True)
-show_convection = st.sidebar.checkbox("Tampilkan Arus Konveksi Mantel", value=True)
-show_quakes = st.sidebar.checkbox("Tampilkan Hiposentrum Gempa", value=True)
-
-if "is_playing" not in st.session_state:
-    st.session_state.is_playing = True
-if "reset_seed" not in st.session_state:
-    st.session_state.reset_seed = 0
-
-col_b1, col_b2 = st.sidebar.columns(2)
-if col_b1.button("⏯ Play / Pause", use_container_width=True):
-    st.session_state.is_playing = not st.session_state.is_playing
-if col_b2.button("🔄 Reset", use_container_width=True):
-    st.session_state.reset_seed += 1
-    st.session_state.is_playing = True
-
-mode_map = {
-    "Konvergen: Subduksi (Samudra - Benua)": "subduction_oc",
-    "Konvergen: Subduksi (Samudra - Samudra)": "subduction_oo",
-    "Divergen (Seafloor Spreading)": "divergent",
-    "Konvergen: Kolisi (Benua - Benua)": "collision"
-}
-
-html_code = f"""
-<!DOCTYPE html>
-<html>
-<head>
-<style>
-  body {{
-    margin: 0;
-    padding: 0;
-    background-color: #020617;
-    font-family: 'Segoe UI', system-ui, sans-serif;
-    color: #f8fafc;
-    overflow: hidden;
-  }}
-  #hud {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    background: #0f172a;
-    border: 1px solid #1e293b;
-    padding: 10px 18px;
-    border-radius: 8px 8px 0 0;
-    font-size: 13.5px;
-  }}
-  .metric strong {{
-    color: #38bdf8;
-    font-variant-numeric: tabular-nums;
-  }}
-  canvas {{
-    display: block;
-    width: 100%;
-    height: 540px;
-    background: #020617;
-    border: 1px solid #1e293b;
-    border-top: none;
-    border-radius: 0 0 8px 8px;
-  }}
-  #legend {{
-    position: absolute;
-    top: 52px;
-    left: 14px;
-    background: rgba(15, 23, 42, 0.88);
-    backdrop-filter: blur(4px);
-    border: 1px solid #334155;
-    padding: 9px 12px;
-    border-radius: 6px;
-    font-size: 11.5px;
-    pointer-events: none;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px 14px;
-  }}
-  .leg-row {{
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }}
-  .box {{ width: 11px; height: 11px; border-radius: 2px; flex-shrink: 0; }}
-</style>
-</head>
-<body>
-
-<div id="hud">
-  <div class="metric">Skenario: <strong>{mode_label}</strong></div>
-  <div class="metric">Waktu Geologi: <strong id="timeVal">0.0</strong> Ma</div>
-  <div class="metric">Pemendekan / Pemekaran: <strong id="dispVal">0.0</strong> km</div>
-  <div class="metric">Event Seismik: <strong id="quakeVal">0</strong></div>
-</div>
-
-<div id="legend">
-  <div class="leg-row"><div class="box" style="background:#0284c7;"></div> Kolom Air Laut</div>
-  <div class="leg-row"><div class="box" style="background:#eab308;"></div> Sedimen Pelagis / Cekungan</div>
-  <div class="leg-row"><div class="box" style="background:#d97706;"></div> Accretionary Prism (Melange)</div>
-  <div class="leg-row"><div class="box" style="background:#78350f;"></div> Kerak Benua (Granitik)</div>
-  <div class="leg-row"><div class="box" style="background:#334155;"></div> Kerak Samudra (Basaltik)</div>
-  <div class="leg-row"><div class="box" style="background:#1e293b; border:1px solid #64748b;"></div> Mantel Litosfer</div>
-  <div class="leg-row"><div class="box" style="background:#ea580c;"></div> Astenosfer / Magma</div>
-  <div class="leg-row"><div class="box" style="background:#ef4444; border-radius:50%;"></div> Hiposentrum Gempa</div>
-</div>
-
-<canvas id="c"></canvas>
-
-<script>
-const canvas = document.getElementById('c');
-const ctx = canvas.getContext('2d');
-
-const MODE = "{mode_map[mode_label]}";
-const SPEED = {speed};
-const SUB_ANGLE = {sub_angle} * Math.PI / 180;
-const PLAYING = {"true" if st.session_state.is_playing else "false"};
-const SHOW_LABELS = {"true" if show_labels else "false"};
-const SHOW_CONV = {"true" if show_convection else "false"};
-const SHOW_QUAKES = {"true" if show_quakes else "false"};
-const SEED = {st.session_state.reset_seed};
-
-function resize() {{
-  canvas.width = canvas.clientWidth;
-  canvas.height = 540;
-}}
-window.addEventListener('resize', resize);
-resize();
-
-let disp = 0;
-let timeMyr = 0;
-let convPhase = 0;
-let quakes = [];
-let magmaBubbles = [];
-let ashParticles = [];
-let totalQuakes = 0;
-
-function spawnQuake(x, y) {{
-  if (!SHOW_QUAKES || !PLAYING) return;
-  if (Math.random() < (SPEED / 130)) {{
-    quakes.push({{
-      x: x + (Math.random() - 0.5) * 14,
-      y: y + (Math.random() - 0.5) * 14,
-      r: 2,
-      alpha: 1.0
-    }});
-    totalQuakes++;
-  }}
-}}
-
-function spawnMagma(x, yStart, yEnd) {{
-  if (!PLAYING) return;
-  if (Math.random() < 0.3) {{
-    magmaBubbles.push({{
-      x: x + (Math.random() - 0.5) * 12,
-      y: yStart,
-      yEnd: yEnd,
-      vy: -0.9 - Math.random() * 0.7,
-      size: 2 + Math.random() * 2.5
-    }});
-  }}
-}}
-
-function spawnAsh(x, y) {{
-  if (!PLAYING) return;
-  if (Math.random() < 0.25) {{
-    ashParticles.push({{
-      x: x + (Math.random() - 0.5) * 6,
-      y: y,
-      vx: 0.4 + Math.random() * 0.6,
-      vy: -0.6 - Math.random() * 0.5,
-      size: 3 + Math.random() * 4,
-      alpha: 0.75
-    }});
-  }}
-}}
-
-function drawLabel(text, targetX, targetY, labelX, labelY, align="center") {{
-  if (!SHOW_LABELS) return;
-  ctx.save();
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.75)";
-  ctx.fillStyle = "#f8fafc";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(targetX, targetY);
-  ctx.lineTo(labelX, labelY);
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.arc(targetX, targetY, 2.5, 0, Math.PI * 2);
-  ctx.fillStyle = "#38bdf8";
-  ctx.fill();
-
-  ctx.font = "600 11.5px 'Segoe UI', sans-serif";
-  const metrics = ctx.measureText(text);
-  const pad = 5;
-  const boxW = metrics.width + pad * 2;
-  const boxH = 18;
-  let drawX = labelX - boxW / 2;
-  if (align === "left") drawX = labelX;
-  if (align === "right") drawX = labelX - boxW;
-
-  ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
-  ctx.strokeStyle = "#334155";
-  ctx.fillRect(drawX, labelY - boxH + 4, boxW, boxH);
-  ctx.strokeRect(drawX, labelY - boxH + 4, boxW, boxH);
-
-  ctx.fillStyle = "#f1f5f9";
-  ctx.textAlign = "left";
-  ctx.fillText(text, drawX + pad, labelY - 1);
-  ctx.restore();
-}}
-
-function drawArrow(x1, y1, x2, y2, color="#38bdf8") {{
-  ctx.save();
-  ctx.strokeStyle = color;
-  ctx.fillStyle = color;
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  ctx.lineTo(x2, y2);
-  ctx.stroke();
-
-  const angle = Math.atan2(y2 - y1, x2 - x1);
-  ctx.beginPath();
-  ctx.moveTo(x2, y2);
-  ctx.lineTo(x2 - 8 * Math.cos(angle - 0.4), y2 - 8 * Math.sin(angle - 0.4));
-  ctx.lineTo(x2 - 8 * Math.cos(angle + 0.4), y2 - 8 * Math.sin(angle + 0.4));
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-}}
-
-function drawConvection(w, h) {{
-  if (!SHOW_CONV) return;
-  const cy = h * 0.80;
-  const ry = h * 0.14;
-  const rx = w * 0.16;
-  const dir = (MODE === "divergent") ? 1 : -1;
-
-  [-1, 1].forEach(side => {{
-    const cx = w * 0.5 + side * (w * 0.24);
-    const clockwise = (side === 1) ? (dir === 1) : (dir === -1);
-
-    ctx.save();
-    ctx.strokeStyle = "rgba(253, 186, 116, 0.28)";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([8, 7]);
-    ctx.lineDashOffset = clockwise ? -convPhase : convPhase;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    const topDir = clockwise ? 1 : -1;
-    drawArrow(cx - 12 * topDir, cy - ry, cx + 12 * topDir, cy - ry, "rgba(253, 186, 116, 0.65)");
-  }});
-}}
-
-function render() {{
-  const w = canvas.width;
-  const h = canvas.height;
-  const maxDisp = w * 0.24;
-
-  if (PLAYING) {{
-    if (disp < maxDisp) {{
-      disp += SPEED * 0.11;
-      timeMyr += SPEED * 0.0035;
-    }}
-    convPhase += SPEED * 0.25;
-  }}
-
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = "#020617";
-  ctx.fillRect(0, 0, w, h);
-
-  // Astenosfer
-  const astTop = h * 0.56;
-  const gradMantle = ctx.createLinearGradient(0, astTop, 0, h);
-  gradMantle.addColorStop(0, "#ea580c");
-  gradMantle.addColorStop(0.5, "#c2410c");
-  gradMantle.addColorStop(1, "#7c2d12");
-  ctx.fillStyle = gradMantle;
-  ctx.fillRect(0, astTop, w, h - astTop);
-
-  drawConvection(w, h);
-
-  const midX = w * 0.5;
-  const seaLevel = h * 0.34;
-  const progress = Math.min(1.0, disp / maxDisp);
-
-  // =========================================================================
-  // 1. SUBDUKSI (SAMUDRA - BENUA)
-  // =========================================================================
-  if (MODE === "subduction_oc") {{
-    const trenchX = midX - 25;
-    const oceanTop = h * 0.42;
-    const sedThick = 6;
-    const crustThick = 18;
-    const lithoThick = 24;
-    const subLen = disp * 1.45;
-
-    // Air Laut (memanjang hingga Forearc Basin)
-    ctx.fillStyle = "rgba(2, 132, 199, 0.45)";
-    ctx.fillRect(0, seaLevel, midX + 55, astTop - seaLevel + 15);
-
-    // --- Lempeng Samudra + Slab Menunjam ---
-    const endX = trenchX + subLen * Math.cos(SUB_ANGLE);
-    const endY = oceanTop + subLen * Math.sin(SUB_ANGLE);
-
-    // 1a. Litosfer Mantel Samudra
-    ctx.fillStyle = "#1e293b";
-    ctx.beginPath();
-    ctx.moveTo(0, oceanTop + crustThick);
-    ctx.lineTo(trenchX, oceanTop + crustThick);
-    ctx.lineTo(endX - crustThick * Math.sin(SUB_ANGLE), endY + crustThick * Math.cos(SUB_ANGLE));
-    ctx.lineTo(endX - (crustThick + lithoThick) * Math.sin(SUB_ANGLE), endY + (crustThick + lithoThick) * Math.cos(SUB_ANGLE));
-    ctx.lineTo(trenchX, oceanTop + crustThick + lithoThick);
-    ctx.lineTo(0, oceanTop + crustThick + lithoThick);
-    ctx.closePath();
-    ctx.fill();
-
-    // 1b. Kerak Samudra (Basaltik)
-    ctx.fillStyle = "#334155";
-    ctx.strokeStyle = "#64748b";
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(0, oceanTop);
-    ctx.lineTo(trenchX, oceanTop);
-    ctx.lineTo(endX, endY);
-    ctx.lineTo(endX - crustThick * Math.sin(SUB_ANGLE), endY + crustThick * Math.cos(SUB_ANGLE));
-    ctx.lineTo(trenchX, oceanTop + crustThick);
-    ctx.lineTo(0, oceanTop + crustThick);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // 1c. Lapisan Sedimen Pelagis di atas Kerak Samudra (menuju palung)
-    ctx.fillStyle = "#eab308";
-    ctx.fillRect(0, oceanTop - sedThick, trenchX, sedThick);
-
-    // --- Lempeng Benua + Forearc + Busur Vulkanik + Back-arc ---
-    const contTop = h * 0.33;
-    const contBot = h * 0.56;
-    const volcX = midX + 125;
-    const volcHeight = Math.max(0, (progress - 0.2) * 58);
-    const forearcX = midX + 35;
-
-    // Litosfer Benua
-    ctx.fillStyle = "#1e293b";
-    ctx.fillRect(midX + 10, contBot, w - (midX + 10), 22);
-
-    // Kerak Benua (membentuk cekungan Forearc & Back-arc)
-    ctx.fillStyle = "#78350f";
-    ctx.strokeStyle = "#b45309";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(trenchX + 12, oceanTop + 4); // Dasar dinding dalam palung
-    ctx.lineTo(forearcX - 15, contTop + 14); // Cekungan Forearc
-    ctx.lineTo(forearcX + 25, contTop + 14);
-    ctx.lineTo(volcX - 38, contTop);      // Kaki gunung api
-    ctx.lineTo(volcX, contTop - volcHeight); // Puncak Stratovolcano
-    ctx.lineTo(volcX + 38, contTop);
-    ctx.lineTo(volcX + 65, contTop + 8);  // Cekungan Back-arc
-    ctx.lineTo(volcX + 125, contTop + 8);
-    ctx.lineTo(w, contTop);
-    ctx.lineTo(w, contBot);
-    ctx.lineTo(midX + 15, contBot);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Endapan Sedimen di Forearc Basin & Back-arc Basin
-    if (progress > 0.1) {{
-      ctx.fillStyle = "#ca8a04";
-      // Forearc sediment
-      ctx.beginPath();
-      ctx.moveTo(forearcX - 14, contTop + 14);
-      ctx.lineTo(forearcX + 24, contTop + 14);
-      ctx.lineTo(forearcX + 18, contTop + 14 - progress * 9);
-      ctx.lineTo(forearcX - 10, contTop + 14 - progress * 9);
-      ctx.closePath();
-      ctx.fill();
-
-      // Back-arc sediment
-      ctx.beginPath();
-      ctx.moveTo(volcX + 65, contTop + 8);
-      ctx.lineTo(volcX + 125, contTop + 8);
-      ctx.lineTo(volcX + 118, contTop + 8 - progress * 6);
-      ctx.lineTo(volcX + 70, contTop + 8 - progress * 6);
-      ctx.closePath();
-      ctx.fill();
-    }}
-
-    // --- ACCRETIONARY PRISM (PRISMA AKRESI) & IMBRICATE THRUST FAULTS ---
-    if (progress > 0.05) {{
-      const prismW = 18 + progress * 44;
-      const prismH = 12 + progress * 34;
-      const prismApexX = trenchX + prismW * 0.65;
-      const prismApexY = oceanTop - prismH + 14;
-
-      // Baji Prisma Akresi (Sedimen terkeruk)
-      ctx.fillStyle = "#d97706";
-      ctx.strokeStyle = "#fde047";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(trenchX, oceanTop);
-      ctx.lineTo(prismApexX, prismApexY);
-      ctx.lineTo(trenchX + prismW, oceanTop + 10);
-      ctx.lineTo(trenchX + 14, oceanTop + 14);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Garis-garis Imbricate Thrust Faults di dalam Prisma Akresi
-      const numSlices = Math.floor(2 + progress * 5);
-      ctx.strokeStyle = "#451a03";
-      ctx.lineWidth = 1.3;
-      for (let i = 1; i <= numSlices; i++) {{
-        const frac = i / (numSlices + 1);
-        const startX = trenchX + frac * (prismW * 0.75);
-        const startY = oceanTop + frac * 6;
-        const topX = startX + 10 * frac;
-        const topY = oceanTop - (prismH - 12) * Math.sin(frac * Math.PI * 0.85);
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.quadraticCurveTo(startX + 4, (startY + topY) / 2, topX, topY);
-        ctx.stroke();
-      }}
-
-      drawLabel("Trench (Palung)", trenchX, oceanTop, trenchX - 65, h * 0.25, "right");
-      drawLabel("Accretionary Prism", prismApexX, prismApexY, prismApexX - 15, h * 0.16, "center");
-      drawLabel("Forearc Basin", forearcX + 5, contTop + 10, forearcX + 10, h * 0.23, "center");
-    }}
-
-    // --- PARTIAL MELTING, MAGMA CHAMBER & VOLCANIC ARC ---
-    if (progress > 0.22) {{
-      const slabMeltY = oceanTop + (volcX - trenchX) * Math.tan(SUB_ANGLE);
-      const chamberY = contBot - 18;
-
-      // Jalur naik magma (diapir) dari slab ke dapur magma
-      ctx.fillStyle = "rgba(249, 115, 22, 0.85)";
-      ctx.beginPath();
-      ctx.moveTo(volcX - 14, slabMeltY);
-      ctx.lineTo(volcX + 14, slabMeltY);
-      ctx.lineTo(volcX + 22, chamberY);
-      ctx.lineTo(volcX - 22, chamberY);
-      ctx.closePath();
-      ctx.fill();
-
-      // Dapur Magma (Magma Chamber)
-      ctx.beginPath();
-      ctx.ellipse(volcX, chamberY, 24, 11, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Pipa kepundan ke puncak gunung api
-      ctx.beginPath();
-      ctx.moveTo(volcX - 4, chamberY - 8);
-      ctx.lineTo(volcX + 4, chamberY - 8);
-      ctx.lineTo(volcX + 2, contTop - volcHeight + 1);
-      ctx.lineTo(volcX - 2, contTop - volcHeight + 1);
-      ctx.closePath();
-      ctx.fill();
-
-      spawnMagma(volcX, slabMeltY, contTop - volcHeight);
-      if (volcHeight > 12) spawnAsh(volcX, contTop - volcHeight);
-
-      drawLabel("Magma Chamber", volcX, chamberY, volcX + 85, chamberY + 12, "left");
-      drawLabel("Volcanic Arc", volcX, contTop - volcHeight, volcX + 65, h * 0.15, "left");
-      drawLabel("Back-arc Basin", volcX + 95, contTop + 5, volcX + 135, h * 0.24, "left");
-    }}
-
-    if (subLen > 5) {{
-      const t = Math.random();
-      spawnQuake(trenchX + t * (endX - trenchX), oceanTop + t * (endY - oceanTop) + 6);
-    }}
-
-    drawArrow(65, h * 0.28, 130, h * 0.28);
-    drawArrow(w - 65, h * 0.28, w - 130, h * 0.28);
-  }}
-
-  // =========================================================================
-  // 2. SUBDUKSI (SAMUDRA - SAMUDRA)
-  // =========================================================================
-  else if (MODE === "subduction_oo") {{
-    const trenchX = midX - 25;
-    const oceanTop = h * 0.43;
-    const crustThick = 18;
-    const subLen = disp * 1.45;
-
-    ctx.fillStyle = "rgba(2, 132, 199, 0.45)";
-    ctx.fillRect(0, seaLevel, w, astTop - seaLevel + 15);
-
-    const endX = trenchX + subLen * Math.cos(SUB_ANGLE);
-    const endY = oceanTop + subLen * Math.sin(SUB_ANGLE);
-
-    // Slab Samudra Menunjam
-    ctx.fillStyle = "#1e293b";
-    ctx.strokeStyle = "#64748b";
-    ctx.beginPath();
-    ctx.moveTo(0, oceanTop);
-    ctx.lineTo(trenchX, oceanTop);
-    ctx.lineTo(endX, endY);
-    ctx.lineTo(endX - crustThick * Math.sin(SUB_ANGLE), endY + crustThick * Math.cos(SUB_ANGLE));
-    ctx.lineTo(trenchX, oceanTop + crustThick);
-    ctx.lineTo(0, oceanTop + crustThick);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Sedimen Pelagis
-    ctx.fillStyle = "#eab308";
-    ctx.fillRect(0, oceanTop - 5, trenchX, 5);
-
-    // Lempeng Samudra Overriding + Island Arc
-    const islX = midX + 105;
-    const islH = Math.max(0, (progress - 0.2) * 65);
-    ctx.fillStyle = "#334155";
-    ctx.beginPath();
-    ctx.moveTo(trenchX + 12, oceanTop + 5);
-    ctx.lineTo(midX + 35, oceanTop + 4);
-    ctx.lineTo(islX - 30, oceanTop);
-    ctx.lineTo(islX, oceanTop - islH);
-    ctx.lineTo(islX + 30, oceanTop);
-    ctx.lineTo(w, oceanTop);
-    ctx.lineTo(w, oceanTop + crustThick);
-    ctx.lineTo(trenchX + 16, oceanTop + crustThick);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Prisma Akresi
-    if (progress > 0.05) {{
-      const prismW = 16 + progress * 38;
-      const prismH = 10 + progress * 28;
-      ctx.fillStyle = "#d97706";
-      ctx.strokeStyle = "#fde047";
-      ctx.beginPath();
-      ctx.moveTo(trenchX, oceanTop);
-      ctx.lineTo(trenchX + prismW * 0.65, oceanTop - prismH + 10);
-      ctx.lineTo(trenchX + prismW, oceanTop + 6);
-      ctx.lineTo(trenchX + 12, oceanTop + 10);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      drawLabel("Oceanic Trench", trenchX, oceanTop, trenchX - 60, h * 0.25, "right");
-      drawLabel("Accretionary Wedge", trenchX + prismW * 0.6, oceanTop - prismH + 10, trenchX + 15, h * 0.16, "center");
-    }}
-
-    if (progress > 0.22) {{
-      const slabMeltY = oceanTop + (islX - trenchX) * Math.tan(SUB_ANGLE);
-      ctx.fillStyle = "#f97316";
-      ctx.beginPath();
-      ctx.moveTo(islX - 10, slabMeltY);
-      ctx.lineTo(islX + 10, slabMeltY);
-      ctx.lineTo(islX + 3, oceanTop - islH + 2);
-      ctx.lineTo(islX - 3, oceanTop - islH + 2);
-      ctx.closePath();
-      ctx.fill();
-      spawnMagma(islX, slabMeltY, oceanTop - islH);
-      if (islH > 45) spawnAsh(islX, oceanTop - islH);
-
-      drawLabel("Volcanic Island Arc", islX, oceanTop - islH, islX + 60, h * 0.16, "left");
-    }}
-
-    if (subLen > 5) {{
-      const t = Math.random();
-      spawnQuake(trenchX + t * (endX - trenchX), oceanTop + t * (endY - oceanTop) + 6);
-    }}
-
-    drawArrow(65, h * 0.28, 130, h * 0.28);
-    drawArrow(w - 65, h * 0.28, w - 130, h * 0.28);
-  }}
-
-  // =========================================================================
-  // 3. DIVERGEN (SEAFLOOR SPREADING & SHEETED DIKES)
-  // =========================================================================
-  else if (MODE === "divergent") {{
-    ctx.fillStyle = "rgba(2, 132, 199, 0.45)";
-    ctx.fillRect(0, seaLevel, w, astTop - seaLevel + 15);
-
-    const halfGap = disp * 0.72;
-    const leftEdge = midX - halfGap;
-    const rightEdge = midX + halfGap;
-    const crustTop = h * 0.44;
-    const crustBot = h * 0.56;
-
-    // Kerak Samudra Lama
-    ctx.fillStyle = "#1e293b";
-    ctx.strokeStyle = "#475569";
-    ctx.fillRect(0, crustTop, leftEdge, crustBot - crustTop);
-    ctx.strokeRect(0, crustTop, leftEdge, crustBot - crustTop);
-    ctx.fillRect(rightEdge, crustTop, w - rightEdge, crustBot - crustTop);
-    ctx.strokeRect(rightEdge, crustTop, w - rightEdge, crustBot - crustTop);
-
-    // Sedimen Pelagis menebal menjauhi ridge
-    if (halfGap > 5) {{
-      ctx.fillStyle = "#eab308";
-      ctx.beginPath();
-      ctx.moveTo(0, crustTop - 8);
-      ctx.lineTo(leftEdge, crustTop);
-      ctx.lineTo(0, crustTop);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.moveTo(w, crustTop - 8);
-      ctx.lineTo(rightEdge, crustTop);
-      ctx.lineTo(w, crustTop);
-      ctx.closePath();
-      ctx.fill();
-    }}
-
-    // Kerak Samudra Baru (Gabbro + Sheeted Dikes + Pillow Basalt)
-    if (halfGap > 2) {{
-      const ridgeH = Math.min(20, halfGap * 0.18);
-
-      // Lapisan Gabbro & Sheeted Dikes
-      ctx.fillStyle = "#334155";
-      ctx.beginPath();
-      ctx.moveTo(leftEdge, crustBot);
-      ctx.lineTo(leftEdge, crustTop);
-      ctx.quadraticCurveTo(midX, crustTop - ridgeH, rightEdge, crustTop);
-      ctx.lineTo(rightEdge, crustBot);
-      ctx.closePath();
-      ctx.fill();
-
-      // Garis vertikal Sheeted Dikes
-      ctx.strokeStyle = "#64748b";
-      ctx.lineWidth = 1;
-      for (let dx = leftEdge + 6; dx < rightEdge; dx += 7) {{
-        const distNorm = Math.abs(dx - midX) / halfGap;
-        const topY = crustTop - ridgeH * (1 - distNorm * distNorm);
-        ctx.beginPath();
-        ctx.moveTo(dx, topY + 5);
-        ctx.lineTo(dx, crustBot);
-        ctx.stroke();
-      }}
-
-      // Lapisan Pillow Basalt di bagian paling atas
-      ctx.fillStyle = "#475569";
-      ctx.beginPath();
-      ctx.moveTo(leftEdge, crustTop);
-      ctx.quadraticCurveTo(midX, crustTop - ridgeH, rightEdge, crustTop);
-      ctx.lineTo(rightEdge, crustTop + 6);
-      ctx.quadraticCurveTo(midX, crustTop - ridgeH + 6, leftEdge, crustTop + 6);
-      ctx.closePath();
-      ctx.fill();
-
-      // Axial Magma Chamber di bawah Rift Valley
-      ctx.fillStyle = "#f97316";
-      ctx.beginPath();
-      ctx.moveTo(midX - 24, crustBot + 10);
-      ctx.lineTo(midX + 24, crustBot + 10);
-      ctx.lineTo(midX + 6, crustTop - ridgeH + 4);
-      ctx.lineTo(midX - 6, crustTop - ridgeH + 4);
-      ctx.closePath();
-      ctx.fill();
-
-      spawnQuake(midX, crustTop - ridgeH + 8);
-      drawLabel("Mid-Ocean Ridge & Rift", midX, crustTop - ridgeH, midX, h * 0.18, "center");
-      drawLabel("Sheeted Dike Complex", midX - halfGap * 0.45, crustTop + 18, midX - halfGap * 0.6 - 50, h * 0.26, "right");
-      drawLabel("Axial Magma Chamber", midX, crustBot - 5, midX + 85, crustBot + 15, "left");
-    }}
-
-    drawArrow(midX - 60, h * 0.25, midX - 140, h * 0.25);
-    drawArrow(midX + 60, h * 0.25, midX + 140, h * 0.25);
-  }}
-
-  // =========================================================================
-  // 4. KOLISI (BENUA - BENUA & SUTURE ZONE)
-  // =========================================================================
-  else if (MODE === "collision") {{
-    const contTop = h * 0.39;
-    const contBot = h * 0.56;
-    const uplift = progress * 68;
-    const root = progress * 65;
-
-    // Kerak Benua Kiri
-    ctx.fillStyle = "#78350f";
-    ctx.strokeStyle = "#b45309";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(0, contTop);
-    ctx.lineTo(midX - 95, contTop + 6); // Foreland Basin Kiri
-    ctx.quadraticCurveTo(midX - 25, contTop - uplift, midX, contTop - uplift * 0.92);
-    ctx.lineTo(midX, contBot + root * 0.92);
-    ctx.quadraticCurveTo(midX - 25, contBot + root, midX - 95, contBot);
-    ctx.lineTo(0, contBot);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Kerak Benua Kanan
-    ctx.fillStyle = "#92400e";
-    ctx.beginPath();
-    ctx.moveTo(w, contTop);
-    ctx.lineTo(midX + 95, contTop + 6); // Foreland Basin Kanan
-    ctx.quadraticCurveTo(midX + 25, contTop - uplift, midX, contTop - uplift * 0.92);
-    ctx.lineTo(midX, contBot + root * 0.92);
-    ctx.quadraticCurveTo(midX + 25, contBot + root, midX + 95, contBot);
-    ctx.lineTo(w, contBot);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    if (progress > 0.08) {{
-      // Endapan Foreland Basin
-      ctx.fillStyle = "#eab308";
-      ctx.fillRect(midX - 115, contTop + 2, 35, 4);
-      ctx.fillRect(midX + 80, contTop + 2, 35, 4);
-
-      // Sesar-sesar naik (Thrust Faults) di kedua sayap orogen
-      ctx.strokeStyle = "#451a03";
-      ctx.lineWidth = 1.4;
-      [-1, 1].forEach(side => {{
-        for (let i = 1; i <= 3; i++) {{
-          const bx = midX + side * (i * 22);
-          const by = contTop - uplift * (1 - i * 0.25);
-          ctx.beginPath();
-          ctx.moveTo(bx, by);
-          ctx.lineTo(bx - side * 14, contBot + root * (1 - i * 0.25));
-          ctx.stroke();
-        }}
-      }});
-
-      // Suture Zone & Ophiolite Slivers (Sisa kerak samudra terjepit)
-      ctx.fillStyle = "#334155";
-      ctx.strokeStyle = "#fde047";
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(midX - 4, contTop - uplift * 0.92);
-      ctx.lineTo(midX + 4, contTop - uplift * 0.92);
-      ctx.lineTo(midX + 2, contBot + root * 0.92);
-      ctx.lineTo(midX - 2, contBot + root * 0.92);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      spawnQuake(midX + (Math.random() - 0.5) * 40, contTop + 15);
-      drawLabel("Orogenic Belt & Thrusts", midX - 25, contTop - uplift * 0.7, midX - 95, h * 0.16, "right");
-      drawLabel("Suture Zone (Ophiolite)", midX, contTop - uplift * 0.92, midX + 75, h * 0.16, "left");
-      drawLabel("Foreland Basin", midX + 95, contTop + 4, midX + 145, h * 0.28, "left");
-      drawLabel("Crustal Root", midX, contBot + root * 0.8, midX + 85, contBot + root * 0.8 + 10, "left");
-    }}
-
-    drawArrow(65, h * 0.25, 130, h * 0.25);
-    drawArrow(w - 65, h * 0.25, w - 130, h * 0.25);
-  }}
-
-  // Render Gelembung Magma
-  for (let i = magmaBubbles.length - 1; i >= 0; i--) {{
-    let p = magmaBubbles[i];
-    if (PLAYING) p.y += p.vy;
-    ctx.fillStyle = "#fde047";
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-    ctx.fill();
-    if (p.y <= p.yEnd) magmaBubbles.splice(i, 1);
-  }}
-
-  // Render Abu Vulkanik
-  for (let i = ashParticles.length - 1; i >= 0; i--) {{
-    let a = ashParticles[i];
-    if (PLAYING) {{
-      a.x += a.vx;
-      a.y += a.vy;
-      a.size += 0.12;
-      a.alpha -= 0.012;
-    }}
-    ctx.fillStyle = `rgba(148, 163, 184, ${{a.alpha}})`;
-    ctx.beginPath();
-    ctx.arc(a.x, a.y, a.size, 0, Math.PI * 2);
-    ctx.fill();
-    if (a.alpha <= 0) ashParticles.splice(i, 1);
-  }}
-
-  // Render Gelombang Gempa
-  for (let i = quakes.length - 1; i >= 0; i--) {{
-    let q = quakes[i];
-    if (PLAYING) {{
-      q.r += 0.55;
-      q.alpha -= 0.025;
-    }}
-    ctx.save();
-    ctx.strokeStyle = `rgba(239, 68, 68, ${{q.alpha}})`;
-    ctx.fillStyle = `rgba(239, 68, 68, ${{q.alpha * 0.7}})`;
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(q.x, q.y, 2.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-    if (q.alpha <= 0) quakes.splice(i, 1);
-  }}
-
-  // Update HUD
-  document.getElementById('timeVal').textContent = timeMyr.toFixed(1);
-  document.getElementById('dispVal').textContent = (timeMyr * SPEED * 10).toFixed(1);
-  document.getElementById('quakeVal').textContent = totalQuakes;
-
-  requestAnimationFrame(render);
-}}
-
-requestAnimationFrame(render);
-</script>
-</body>
-</html>
-"""
-
-components.html(html_code, height=600)
+    st.header("3. Detail & Akurasi ML Tracer")
+    upscale_factor = st.selectbox("Super-Resolution Upsampling", [1, 2, 3], index=1, help="2x atau 3x membuat deteksi lekukan tajam jauh lebih detail.")
+    continuity_weight = st.slider(
+        "Kekakuan Kontinuitas Kurva",
+        min_value=0.1,
+        max_value=5.0,
+        value=0.6,
+        step=0.1,
+        help="Nilai kecil (0.4 - 0.8) menangkap spike tajam/thin beds; nilai besar meredam lonjakan."
+    )
+    smooth_win = st.slider("Smoothing Tambahan (1 = Tanpa Smoothing)", 1, 11, 1, step=2)
+
+if uploaded_file is not None:
+    img_pil = Image.open(uploaded_file)
+    img_w, img_h = img_pil.size
+
+    st.subheader("Langkah 1: Posisikan Kotak Merah Tepat di Dalam 1 Track Kurva")
+    col_sl1, col_sl2, col_sl3, col_sl4 = st.columns(4)
+    with col_sl1:
+        x_left_pct = st.slider("Kiri Track (%)", 0.0, 98.0, 16.5, step=0.25)
+    with col_sl2:
+        x_right_pct = st.slider("Kanan Track (%)", 2.0, 100.0, 35.0, step=0.25)
+    with col_sl3:
+        y_top_pct = st.slider("Atas Track (Bawah Header, %)", 0.0, 98.0, 10.5, step=0.25)
+    with col_sl4:
+        y_bot_pct = st.slider("Bawah Track (%)", 2.0, 100.0, 98.0, step=0.25)
+
+    left_px = int(img_w * min(x_left_pct, x_right_pct - 1.0) / 100.0)
+    right_px = int(img_w * max(x_right_pct, x_left_pct + 1.0) / 100.0)
+    top_px = int(img_h * min(y_top_pct, y_bot_pct - 1.0) / 100.0)
+    bot_px = int(img_h * max(y_bot_pct, y_top_pct + 1.0) / 100.0)
+
+    col_prev, col_res = st.columns([1, 2.5])
+
+    with col_prev:
+        st.markdown("**Preview Area Crop (Kotak Merah)**")
+        fig_prev, ax_prev = plt.subplots(figsize=(4.5, 8), dpi=150)
+        ax_prev.imshow(img_pil)
+        rect = patches.Rectangle(
+            (left_px, top_px),
+            right_px - left_px,
+            bot_px - top_px,
+            linewidth=1.5,
+            edgecolor="red",
+            facecolor="none"
+        )
+        ax_prev.add_patch(rect)
+        ax_prev.set_title("Area Crop Track", fontsize=9)
+        ax_prev.axis("off")
+        st.pyplot(fig_prev)
+
+    with col_res:
+        st.markdown("**Hasil Digitasi High-Resolution (Sub-Pixel ML)**")
+        with st.spinner("Memproses Super-Resolution & Sub-Pixel Viterbi Tracing..."):
+            cropped_hi, prob_map, x_final, (crop_h, crop_w) = ml_digitize_highres(
+                img_pil=img_pil,
+                crop_box=(left_px, top_px, right_px, bot_px),
+                continuity_weight=continuity_weight,
+                smooth_win=smooth_win,
+                upscale_factor=upscale_factor
+            )
+
+        x_norm = np.clip(x_final / max(1.0, float(crop_w - 1)), 0.0, 1.0)
+        curve_vals = scale_left + x_norm * (scale_right - scale_left)
+
+        pixel_depths = np.linspace(top_depth, base_depth, crop_h)
+        target_depths = np.arange(top_depth, base_depth + sample_step * 0.5, sample_step)
+        resampled_vals = np.interp(target_depths, pixel_depths, curve_vals)
+
+        # Kontrol Zoom Interval Kedalaman untuk inspeksi detail tinggi
+        z_col1, z_col2 = st.columns(2)
+        with z_col1:
+            zoom_top = st.number_input("Zoom Top Depth (m)", value=float(top_depth), min_value=float(top_depth), max_value=float(base_depth), step=5.0)
+        with z_col2:
+            zoom_base = st.number_input("Zoom Base Depth (m)", value=float(base_depth), min_value=float(top_depth), max_value=float(base_depth), step=5.0)
+
+        fig_out, axes = plt.subplots(1, 3, figsize=(12, 9), dpi=200)
+
+        # Konversi batas zoom kedalaman ke indeks piksel Y
+        y_zoom_top = int(np.interp(zoom_top, [top_depth, base_depth], [0, crop_h - 1]))
+        y_zoom_bot = int(np.interp(zoom_base, [top_depth, base_depth], [0, crop_h - 1]))
+        if y_zoom_bot <= y_zoom_top:
+            y_zoom_top, y_zoom_bot = 0, crop_h - 1
+
+        axes[0].imshow(cropped_hi, aspect="auto")
+        axes[0].plot(x_final, np.arange(crop_h), color="red", linewidth=1.0, alpha=0.9, label="Sub-Pixel ML")
+        axes[0].set_ylim(y_zoom_bot, y_zoom_top)
+        axes[0].set_title("1. Overlay High-Res", fontsize=9.5, fontweight="bold")
+        axes[0].legend(loc="lower right", fontsize=8)
+
+        axes[1].imshow(prob_map, cmap="inferno", aspect="auto")
+        axes[1].set_ylim(y_zoom_bot, y_zoom_top)
+        axes[1].set_title("2. ML Probability Map", fontsize=9.5, fontweight="bold")
+        axes[1].set_yticks([])
+
+        axes[2].plot(resampled_vals, target_depths, color="#154360", linewidth=1.0)
+        axes[2].set_ylim(zoom_base, zoom_top)
+        axes[2].set_xlim(min(scale_left, scale_right), max(scale_left, scale_right))
+        axes[2].grid(True, which="both", linestyle="--", linewidth=0.4, alpha=0.6)
+        axes[2].set_title(f"3. {curve_name} ({curve_unit}) - Step {sample_step}m", fontsize=9.5, fontweight="bold")
+        axes[2].set_ylabel("Depth (m)")
+
+        plt.tight_layout()
+        st.pyplot(fig_out)
+
+    st.subheader("Langkah 2: Download Hasil Digitasi High-Res")
+    df_export = pd.DataFrame({
+        "DEPTH": np.round(target_depths, 4),
+        curve_name: np.round(resampled_vals, 4)
+    })
+
+    c_d1, c_d2 = st.columns(2)
+    with c_d1:
+        st.download_button(
+            label=f"Download {curve_name} (.CSV - {len(df_export)} titik)",
+            data=df_export.to_csv(index=False).encode("utf-8"),
+            file_name=f"{well_name}_{curve_name}_HighRes.csv",
+            mime="text/csv"
+        )
+    with c_d2:
+        las_text = build_las_2(target_depths, resampled_vals, well_name, curve_name, curve_unit, sample_step)
+        st.download_button(
+            label=f"Download {curve_name} (.LAS 2.0)",
+            data=las_text.encode("utf-8"),
+            file_name=f"{well_name}_{curve_name}_HighRes.las",
+            mime="text/plain"
+        )
+else:
+    st.info("Upload gambar wireline well log di sidebar kiri untuk memulai digitasi High-Resolution.")
